@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -55,6 +56,15 @@ class GitRepositoryStatus:
 
 
 @dataclass(frozen=True)
+class GitPullRequestInfo:
+    provider: str
+    web_url: str
+    remotes: list[str]
+    remote_urls: dict[str, str]
+    branches: GitBranchInfo
+
+
+@dataclass(frozen=True)
 class GitIconStatus:
     root: str
     paths: dict[str, str]
@@ -83,7 +93,7 @@ class GitOperations:
 
     def run(
         self, action: str, paths: list[str] | None = None, message: str = ""
-    ) -> str | GitChanges | GitRestoreChanges:
+    ) -> str | GitChanges | GitRestoreChanges | GitPullRequestInfo:
         try:
             if action == "clone":
                 if not paths or len(paths) != 2:
@@ -136,6 +146,38 @@ class GitOperations:
                         return f"Restored {len(selected)} selected path(s)."
                     if action == "status":
                         return repository.git.status(untracked_files="all", **self._timeout_options(30))
+                    if action == "pull_request_info":
+                        from .pull_requests import parse_remote_repository
+
+                        branches = self.branch_info()
+                        for remote_name, url in branches.remote_urls.items():
+                            remote_repository = parse_remote_repository(url)
+                            if remote_repository is not None:
+                                return GitPullRequestInfo(
+                                    remote_repository.provider,
+                                    remote_repository.web_url,
+                                    branches.remotes,
+                                    branches.remote_urls,
+                                    branches,
+                                )
+                        raise GitOperationError(
+                            "No GitHub or Bitbucket remote was found for this repository."
+                        )
+                    if action == "pull_request_create":
+                        if not paths or len(paths) != 1:
+                            raise GitOperationError("Provide pull-request details.")
+                        from .pull_requests import PullRequestRequest, create_pull_request
+
+                        try:
+                            details = json.loads(paths[0])
+                        except json.JSONDecodeError as error:
+                            raise GitOperationError("Invalid pull-request details.") from error
+                        try:
+                            request = PullRequestRequest(**details)
+                        except TypeError as error:
+                            raise GitOperationError("Invalid pull-request details.") from error
+                        url = create_pull_request(request)
+                        return f"Pull request created:\n{url}"
                     if action in {"push", "pull", "fetch"}:
                         command = {
                             "push": repository.git.push,

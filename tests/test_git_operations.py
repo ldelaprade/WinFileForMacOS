@@ -7,6 +7,10 @@ from unittest.mock import patch
 from git import Repo
 
 from src.git_operations import GitOperationError, GitOperations
+from src.pull_requests import (
+    PullRequestRequest,
+    parse_remote_repository,
+)
 
 
 class GitOperationsTests(unittest.TestCase):
@@ -28,6 +32,29 @@ class GitOperationsTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
         return str(path)
+
+    def test_pull_request_remote_provider_detection(self):
+        github = parse_remote_repository("git@github.com:owner/repository.git")
+        bitbucket = parse_remote_repository("https://bitbucket.org/team/project.git")
+        bitbucket_ssh_alias = parse_remote_repository(
+            "git@ssh.bitbucket.org:appareo-aviation/playtu.git"
+        )
+        unsupported = parse_remote_repository("https://example.com/team/project.git")
+
+        self.assertEqual(github.provider, "github")
+        self.assertEqual(github.owner, "owner")
+        self.assertEqual(github.repository, "repository")
+        self.assertEqual(bitbucket.provider, "bitbucket")
+        self.assertEqual(bitbucket.owner, "team")
+        self.assertEqual(bitbucket.repository, "project")
+        self.assertEqual(bitbucket_ssh_alias.provider, "bitbucket")
+        self.assertEqual(bitbucket_ssh_alias.owner, "appareo-aviation")
+        self.assertEqual(bitbucket_ssh_alias.repository, "playtu")
+        self.assertEqual(
+            bitbucket_ssh_alias.web_url,
+            "https://bitbucket.org/appareo-aviation/playtu",
+        )
+        self.assertIsNone(unsupported)
 
     def test_detects_repository_from_nested_folder(self):
         nested = self.root / "nested"

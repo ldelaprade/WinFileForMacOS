@@ -129,6 +129,13 @@ upstream. Pull is fast-forward-only and refuses divergent history.
 Commands use existing Git authentication without terminal credential prompts,
 and display their output or errors in a dialog.
 
+**Pull Requests** provides provider-aware actions for GitHub and Bitbucket
+remotes. **Create...** selects source and target remotes and branches, with an
+optional title, description, and reviewer. Set `GITHUB_TOKEN` for GitHub API
+access, or `BITBUCKET_USERNAME` with `BITBUCKET_APP_PASSWORD` for Bitbucket.
+Credentials can also be entered in the dialog, but are not saved or persisted
+by the application. **View in Browser** opens the provider's pull-request page.
+
 **Initialize Repository Here** creates a repository in the current folder after
 confirmation, but refuses folders already inside a repository. Git commands run
 in a background worker. Missing Git, repository errors, hook failures, and missing

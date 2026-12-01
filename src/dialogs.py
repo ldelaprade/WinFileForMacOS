@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 from .folder_archive import PACK_FORMATS, PackError, validate_destination
 
 if TYPE_CHECKING:
-    from .git_operations import GitBranchInfo, GitChanges, GitRestoreChanges
+    from .git_operations import GitBranchInfo, GitChanges, GitPullRequestInfo, GitRestoreChanges
     from .svn_operations import SvnChanges
 
 
@@ -439,6 +439,169 @@ class GitRestoreDialog(QDialog):
         self.action_button.setEnabled(any(state == Qt.CheckState.Checked for state in states))
         self.check_all_button.setEnabled(any(state != Qt.CheckState.Checked for state in states))
         self.uncheck_all_button.setEnabled(any(state == Qt.CheckState.Checked for state in states))
+
+
+class GitPullRequestDialog(QDialog):
+    def __init__(self, info: GitPullRequestInfo, parent: QMainWindow | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Create Pull Request")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.resize(620, 520)
+
+        from .pull_requests import parse_remote_repository
+
+        self.pull_request_provider = info.provider
+        self.remote_repositories = {}
+        for remote_name, url in info.remote_urls.items():
+            repository = parse_remote_repository(url)
+            if repository is not None:
+                self.remote_repositories[remote_name] = (
+                    repository.owner,
+                    repository.repository,
+                )
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(
+            f"Provider: {info.provider.capitalize()}",
+            self,
+        ))
+
+        source_group = QGroupBox("Source", self)
+        source_layout = QFormLayout(source_group)
+        self.source_remote_combo = QComboBox(source_group)
+        self.source_branch_combo = QComboBox(source_group)
+        source_layout.addRow("Remote:", self.source_remote_combo)
+        source_layout.addRow("Branch:", self.source_branch_combo)
+        layout.addWidget(source_group)
+
+        target_group = QGroupBox("Target", self)
+        target_layout = QFormLayout(target_group)
+        self.target_remote_combo = QComboBox(target_group)
+        self.target_branch_combo = QComboBox(target_group)
+        target_layout.addRow("Remote:", self.target_remote_combo)
+        target_layout.addRow("Branch:", self.target_branch_combo)
+        layout.addWidget(target_group)
+
+        remotes = list(info.remotes)
+        source_names = sorted(
+            {remote_name for remote_name in remotes if parse_remote_repository(info.remote_urls.get(remote_name, ""))}
+        )
+        if not source_names:
+            source_names = remotes
+        self.source_remote_combo.addItems(source_names)
+        self.target_remote_combo.addItems(source_names)
+        if "origin" in source_names:
+            self.source_remote_combo.setCurrentText("origin")
+            self.target_remote_combo.setCurrentText("origin")
+
+        remote_branches: dict[str, list[str]] = {}
+        for remote_name in source_names:
+            prefix = remote_name + "/"
+            remote_branches[remote_name] = sorted({
+                branch_name
+                for remote_ref, branch_name in info.branches.remote
+                if remote_ref.startswith(prefix)
+            })
+
+        def update_source_branches(remote_name: str) -> None:
+            self.source_branch_combo.clear()
+            self.source_branch_combo.addItems(remote_branches.get(remote_name, []))
+            if info.branches.current:
+                index = self.source_branch_combo.findText(info.branches.current)
+                if index >= 0:
+                    self.source_branch_combo.setCurrentIndex(index)
+
+        def update_target_branches(remote_name: str) -> None:
+            self.target_branch_combo.clear()
+            self.target_branch_combo.addItems(remote_branches.get(remote_name, []))
+            for preferred in ("main", "master", "develop"):
+                index = self.target_branch_combo.findText(preferred)
+                if index >= 0:
+                    self.target_branch_combo.setCurrentIndex(index)
+                    break
+
+        self.source_remote_combo.currentTextChanged.connect(update_source_branches)
+        self.target_remote_combo.currentTextChanged.connect(update_target_branches)
+        update_source_branches(self.source_remote_combo.currentText())
+        update_target_branches(self.target_remote_combo.currentText())
+
+        details_group = QGroupBox("Pull request", self)
+        details_layout = QFormLayout(details_group)
+        self.title_edit = QLineEdit(details_group)
+        self.description_edit = QPlainTextEdit(details_group)
+        self.description_edit.setMaximumHeight(120)
+        self.reviewer_edit = QLineEdit(details_group)
+        reviewer_label = "Reviewer username:" if info.provider == "github" else "Reviewer username or UUID:"
+        self.reviewer_edit.setPlaceholderText("Optional")
+        details_layout.addRow("Title:", self.title_edit)
+        details_layout.addRow("Description:", self.description_edit)
+        details_layout.addRow(reviewer_label, self.reviewer_edit)
+        layout.addWidget(details_group)
+
+        credentials_group = QGroupBox("API credentials", self)
+        credentials_layout = QFormLayout(credentials_group)
+        credentials_layout.addRow(QLabel(
+            "Use GITHUB_TOKEN or enter a personal access token.",
+            credentials_group,
+        ) if info.provider == "github" else QLabel(
+            "Use BITBUCKET_USERNAME and BITBUCKET_APP_PASSWORD.",
+            credentials_group,
+        ))
+        self.token_edit = QLineEdit(credentials_group)
+        self.token_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.username_edit = QLineEdit(credentials_group)
+        self.password_edit = QLineEdit(credentials_group)
+        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        if info.provider == "github":
+            credentials_layout.addRow("GitHub token:", self.token_edit)
+        else:
+            credentials_layout.addRow("Bitbucket username:", self.username_edit)
+            credentials_layout.addRow("App password:", self.password_edit)
+        layout.addWidget(credentials_group)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok,
+            parent=self,
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.source_remote_combo.currentTextChanged.connect(lambda: self._update_button(buttons))
+        self.source_branch_combo.currentTextChanged.connect(lambda: self._update_button(buttons))
+        self.target_remote_combo.currentTextChanged.connect(lambda: self._update_button(buttons))
+        self.target_branch_combo.currentTextChanged.connect(lambda: self._update_button(buttons))
+        self.title_edit.textChanged.connect(lambda: self._update_button(buttons))
+        self._update_button(buttons)
+
+    def _update_button(self, buttons: QDialogButtonBox) -> None:
+        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(
+            bool(self.title_edit.text().strip())
+            and bool(self.source_branch_combo.currentText())
+            and bool(self.target_branch_combo.currentText())
+        )
+
+    def values(self) -> dict[str, str]:
+        source_remote = self.source_remote_combo.currentText()
+        target_remote = self.target_remote_combo.currentText()
+        source_owner, source_repository = self.remote_repositories.get(source_remote, ("", ""))
+        target_owner, target_repository = self.remote_repositories.get(target_remote, ("", ""))
+        return {
+            "provider": self.pull_request_provider,
+            "source_owner": source_owner,
+            "source_repository": source_repository,
+            "source_branch": self.source_branch_combo.currentText(),
+            "target_owner": target_owner,
+            "target_repository": target_repository,
+            "target_branch": self.target_branch_combo.currentText(),
+            "title": self.title_edit.text().strip(),
+            "description": self.description_edit.toPlainText().strip(),
+            "reviewer": self.reviewer_edit.text().strip(),
+            "github_token": getattr(self, "token_edit", QLineEdit()).text(),
+            "bitbucket_username": getattr(self, "username_edit", QLineEdit()).text(),
+            "bitbucket_app_password": getattr(self, "password_edit", QLineEdit()).text(),
+        }
 
 
 class GitRepositoryStatusDialog(QDialog):

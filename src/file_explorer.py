@@ -99,6 +99,7 @@ from .dialogs import (
     FtpShareDialog,
     GitCloneDialog,
     GitDiffDialog,
+    GitPullRequestDialog,
     GitRestoreDialog,
     GitStagingDialog,
     SvnCheckoutDialog,
@@ -159,7 +160,7 @@ from .git_overlays import GitOverlayController, git_repository_icon
 from .version import APP_VERSION
 
 if TYPE_CHECKING:
-    from .git_operations import GitChanges, GitRestoreChanges
+    from .git_operations import GitChanges, GitPullRequestInfo, GitRestoreChanges
 
 
 class _ThumbnailWorkerSignals(QObject):
@@ -1537,6 +1538,16 @@ class ExplorerWindow(QMainWindow):
                     "file_diff", os.path.dirname(path), [path]
                 ),
             )
+        pull_requests_menu = QMenu("Pull Requests", git_menu)
+        git_menu.addMenu(pull_requests_menu)
+        pull_requests_menu.addAction(
+            "Create...",
+            lambda checked=False: self._start_git_operation("pull_request_info", directory, []),
+        )
+        pull_requests_menu.addAction(
+            "View in Browser",
+            lambda checked=False: self._open_pull_requests(directory),
+        )
         more_menu = QMenu("More", git_menu)
         git_menu.addMenu(more_menu)
         more_menu.addAction(
@@ -1556,6 +1567,31 @@ class ExplorerWindow(QMainWindow):
             return
         url, destination = dialog.values()
         self._start_git_operation("clone", str(Path(destination).parent), [url, destination])
+
+    def _open_pull_requests(self, directory: str) -> None:
+        try:
+            from .git_operations import GitOperations
+            from .pull_requests import parse_remote_repository
+
+            info = GitOperations(directory).branch_info()
+            for url in info.remote_urls.values():
+                repository = parse_remote_repository(url)
+                if repository is not None:
+                    web_url = repository.web_url
+                    if repository.provider == "github":
+                        web_url += "/pulls"
+                    else:
+                        web_url += "/pull-requests"
+                    QDesktopServices.openUrl(QUrl(web_url))
+                    return
+        except Exception as error:
+            QMessageBox.warning(self, "Git", str(error))
+        else:
+            QMessageBox.warning(
+                self,
+                "Git",
+                "No GitHub or Bitbucket remote was found for this repository.",
+            )
 
     def _start_git_operation(self, action: str, directory: str, paths: list[str]) -> None:
         if self._git_worker is not None or self._svn_worker is not None:
@@ -1592,6 +1628,25 @@ class ExplorerWindow(QMainWindow):
         self._update_status()
         if not succeeded:
             QMessageBox.warning(self, "Git Operation Failed", str(output))
+            return
+        if action == "pull_request_info":
+            from .git_operations import GitPullRequestInfo
+
+            if not isinstance(output, GitPullRequestInfo):
+                QMessageBox.warning(self, "Git Operation Failed", "Invalid pull-request information returned.")
+                return
+            dialog = GitPullRequestDialog(output, self)
+            if dialog.exec() == QDialog.Accepted:
+                import json
+
+                details = dialog.values()
+                if directory is not None:
+                    self._start_git_operation(
+                        "pull_request_create",
+                        directory,
+                        [json.dumps(details)],
+                    )
+            dialog.deleteLater()
             return
         if action == "restoring":
             from .git_operations import GitRestoreChanges
