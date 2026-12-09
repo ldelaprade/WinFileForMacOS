@@ -1,4 +1,6 @@
 {
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "chat.permissions.default": "autoApprove",
     "chat.agentSkillsLocations": {
         ".agents/skills": true,
         ".github/skills": true,
@@ -7,7 +9,5 @@
         "~/.copilot/skills": true,
         "~/.claude/skills": true,
         "~/.vscode/extensions/synapsevscode.synapse-1.28.0/copilot/skills": true
-    },
-    "python-envs.defaultEnvManager": "ms-python.python:system",
-    "chat.permissions.default": "autoApprove"
+    }
 }

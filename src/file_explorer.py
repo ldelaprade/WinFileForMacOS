@@ -119,13 +119,16 @@ from .dragdrop_views import (
 from .network_panel import (
     NETWORK_PROBE_TIMEOUT_MS,
     NetworkPanel,
+    NetworkTrafficWidget,
     clear_unreachable,
+    isolate_machine_network,
     is_marked_unreachable,
     is_network_path,
     mark_unreachable,
     mount_smb_share,
     normalize_network_share_input,
     resolve_smb_mount_paths,
+    restore_machine_network,
     unmount_share,
 )
 from .ssh_mount import start_ssh_mount
@@ -388,6 +391,8 @@ class ExplorerWindow(QMainWindow):
     _FAVORITES_SETTINGS_KEY = "favorites/paths"
     _SYSTEM_TRASH_FAVORITE = "retrofile://system-trash"
     _TRASH_MODE_SETTINGS_KEY = "behavior/use_system_trash"
+    _NETWORK_ISOLATED_SETTINGS_KEY = "behavior/network_isolated"
+    _NETWORK_ISOLATED_SERVICES_SETTINGS_KEY = "behavior/network_isolated_services"
     _THIS_PC_HISTORY_ENTRY = "retrofile://this-pc"
     _MACHINE_TREE_CHILDREN_LOADED_ROLE = Qt.ItemDataRole.UserRole + 1
     _network_probe_done = Signal(int, str, bool, bool)
@@ -628,9 +633,38 @@ class ExplorerWindow(QMainWindow):
         network_layout = QVBoxLayout(network_section)
         network_layout.setContentsMargins(0, 0, 0, 0)
         network_layout.setSpacing(4)
-        network_header = QLabel("Network", network_section)
+        network_header_widget = QWidget(network_section)
+        network_header_layout = QHBoxLayout(network_header_widget)
+        network_header_layout.setContentsMargins(0, 0, 4, 0)
+        network_header_layout.setSpacing(8)
+        network_header = QLabel("Network", network_header_widget)
         network_header.setStyleSheet("font-weight: bold; padding-left: 4px;")
-        network_layout.addWidget(network_header)
+        network_header_layout.addWidget(network_header)
+        network_header_layout.addWidget(NetworkTrafficWidget(network_header_widget), 1)
+        self._network_isolated = self._settings.value(
+            self._NETWORK_ISOLATED_SETTINGS_KEY, False, type=bool
+        )
+        stored_services = self._settings.value(
+            self._NETWORK_ISOLATED_SERVICES_SETTINGS_KEY, "[]"
+        )
+        try:
+            self._network_isolated_services = json.loads(str(stored_services))
+            if not isinstance(self._network_isolated_services, list):
+                self._network_isolated_services = []
+        except (TypeError, json.JSONDecodeError):
+            self._network_isolated_services = []
+        self.network_isolation_action = QAction("Isolate from Network", network_header_widget)
+        self.network_isolation_action.setCheckable(True)
+        self.network_isolation_action.setChecked(self._network_isolated)
+        self.network_isolation_action.toggled.connect(self._on_network_isolation_toggled)
+        self._update_network_isolation_action()
+        self.network_isolation_button = self._create_toolbar_button(
+            action=self.network_isolation_action,
+            tooltip=self.network_isolation_action.toolTip(),
+            icon=self.network_isolation_action.icon(),
+        )
+        network_header_layout.addWidget(self.network_isolation_button)
+        network_layout.addWidget(network_header_widget)
 
         self.network_panel = NetworkPanel(
             connect_callback=self.connect_network_share,
@@ -852,6 +886,84 @@ class ExplorerWindow(QMainWindow):
         self.trash_mode_action.setChecked(enabled)
         self.trash_mode_action.blockSignals(was_blocked)
         self._update_trash_mode_action()
+
+    def _on_network_isolation_toggled(self, enabled: bool) -> None:
+        if enabled:
+            dialog = ActionConfirmDialog(
+                title="Isolate from Network",
+                message=(
+                    "Disconnect this machine from wired, Wi-Fi, and other network services?\n\n"
+                    "Administrator authorization may be requested. "
+                    "Use the same control to restore network access."
+                ),
+                yes_label="Isolate",
+                no_label="Cancel",
+                parent=self,
+            )
+            if dialog.exec() != QDialog.Accepted:
+                self._set_network_isolation_state(False)
+                return
+
+            success, enabled_services, error = isolate_machine_network()
+            if not success:
+                self._set_network_isolation_state(False)
+                QMessageBox.warning(
+                    self,
+                    "Network Isolation",
+                    f"Could not isolate the machine from the network:\n\n{error}",
+                )
+                return
+
+            self._network_isolated_services = enabled_services
+            self._settings.setValue(
+                self._NETWORK_ISOLATED_SERVICES_SETTINGS_KEY,
+                json.dumps(enabled_services),
+            )
+            self._set_network_isolation_state(True)
+            self.status.showMessage("Machine isolated from the network", 5000)
+            return
+
+        success, error = restore_machine_network(
+            getattr(self, "_network_isolated_services", [])
+        )
+        if not success:
+            self._set_network_isolation_state(True)
+            QMessageBox.warning(
+                self,
+                "Network Isolation",
+                f"Could not restore network access:\n\n{error}",
+            )
+            return
+
+        self._network_isolated_services = []
+        self._settings.setValue(self._NETWORK_ISOLATED_SERVICES_SETTINGS_KEY, "[]")
+        self._set_network_isolation_state(False)
+        self.status.showMessage("Network access restored", 5000)
+
+    def _set_network_isolation_state(self, isolated: bool) -> None:
+        self._network_isolated = isolated
+        self._settings.setValue(self._NETWORK_ISOLATED_SETTINGS_KEY, isolated)
+        if not hasattr(self, "network_isolation_action"):
+            return
+        was_blocked = self.network_isolation_action.blockSignals(True)
+        self.network_isolation_action.setChecked(isolated)
+        self.network_isolation_action.blockSignals(was_blocked)
+        self._update_network_isolation_action()
+
+    def _update_network_isolation_action(self) -> None:
+        if not hasattr(self, "network_isolation_action"):
+            return
+        self.network_isolation_action.setIcon(
+            self._build_network_isolation_icon(self._network_isolated)
+        )
+        if self._network_isolated:
+            tooltip = "Network isolated. Click to restore network access."
+        else:
+            tooltip = "Connected to network. Click to isolate this machine."
+        self.network_isolation_action.setToolTip(tooltip)
+        self.network_isolation_action.setStatusTip(tooltip)
+        if hasattr(self, "network_isolation_button"):
+            self.network_isolation_button.setToolTip(tooltip)
 
     def _update_trash_mode_action(self) -> None:
         if not hasattr(self, "trash_mode_action"):
@@ -4072,6 +4184,41 @@ class ExplorerWindow(QMainWindow):
         elif kind == "refresh":
             ExplorerWindow.draw_refresh_icon(painter)
 
+        painter.end()
+        return QIcon(pixmap)
+
+    @staticmethod
+    def _build_network_isolation_icon(isolated: bool) -> QIcon:
+        pixmap = QPixmap(20, 20)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(
+            QPen(
+                QColor("#777777"),
+                1.6,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(2, 7, 16, 8, 2, 2)
+        painter.drawLine(6, 7, 6, 5)
+        painter.drawLine(14, 7, 14, 5)
+        painter.drawEllipse(5, 9, 3, 3)
+        painter.drawEllipse(12, 9, 3, 3)
+        painter.drawLine(8, 10, 12, 10)
+        if isolated:
+            painter.setPen(
+                QPen(
+                    QColor("#d32f2f"),
+                    2.4,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                )
+            )
+            painter.drawLine(3, 17, 17, 3)
         painter.end()
         return QIcon(pixmap)
 

@@ -20,10 +20,41 @@ from src.airs_vfs.drive import DriveError
 from src.dialogs import CustomToolsDialog
 from src.dragdrop_views import ConfirmingDropTreeView, FileDragListWidget
 from src.file_explorer import ExplorerWindow, _DiskUnmountWorker, _VfsUnmountWorker
+from src.network_panel import NetworkTrafficWidget, _parse_macos_network_services
 from src.version import APP_VERSION
 
 
 class FileExplorerOpenTests(unittest.TestCase):
+    def test_macos_network_service_parser_skips_disabled_services(self):
+        output = (
+            "An Internet connection is not available for some services.\n"
+            "*Bluetooth PAN\n"
+            "Wi-Fi\n"
+            "Ethernet\n"
+        )
+        self.assertEqual(
+            _parse_macos_network_services(output),
+            ["Wi-Fi", "Ethernet"],
+        )
+
+    def test_network_traffic_widget_tracks_download_and_upload_rates(self):
+        app = QApplication.instance() or QApplication([])
+        with patch.object(
+            NetworkTrafficWidget,
+            "_network_totals",
+            side_effect=[(100, 200), (1300, 2200)],
+        ):
+            widget = NetworkTrafficWidget()
+            widget._timer.stop()
+            widget._sample()
+
+            self.assertEqual(widget._download_bps, 1200)
+            self.assertEqual(widget._upload_bps, 2000)
+            self.assertIn("1.2 KB /s", widget.toolTip())
+            self.assertIn("2.0 KB /s", widget.toolTip())
+            widget.close()
+            app.processEvents()
+
     def test_file_list_drop_routes_local_files_to_transfer_handler(self):
         QApplication.instance() or QApplication([])
         view = ConfirmingDropTreeView()

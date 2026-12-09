@@ -4,14 +4,22 @@ import json
 import os
 import re
 import shutil
+import sys
 import subprocess
 import threading
 import time
+import shlex
+from collections import deque
 from collections.abc import Callable
 from urllib.parse import unquote, urlparse
 
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
 from PySide6.QtCore import QMimeData, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QMenu, QStyle, QTreeWidget, QTreeWidgetItem, QWidget, QFileIconProvider, QMessageBox
 
 from .ui_theme import XPIconProvider
@@ -31,6 +39,332 @@ NETWORK_PROBE_TIMEOUT_MS = 3000
 _UNREACHABLE_SECONDS = 30.0
 _unreachable_until: dict[str, float] = {}
 _posix_network_mounts: list[str] = []
+
+
+def _parse_macos_network_services(output: str) -> list[str]:
+    services: list[str] = []
+    for line in output.splitlines():
+        service = line.strip()
+        if (
+            service
+            and not service.startswith("*")
+            and not service.lower().startswith("an ")
+            and not service.lower().startswith("you ")
+        ):
+            services.append(service)
+    return services
+
+
+def isolate_machine_network() -> tuple[bool, list[str], str]:
+    """Disable active network services and return the services that were enabled."""
+    if sys.platform == "darwin":
+        try:
+            listed = subprocess.run(
+                ["networksetup", "-listallnetworkservices"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if listed.returncode != 0:
+                return False, [], listed.stderr.strip() or "Could not list network services."
+
+            enabled_services: list[str] = []
+            for service in _parse_macos_network_services(listed.stdout):
+                state = subprocess.run(
+                    ["networksetup", "-getnetworkserviceenabled", service],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if state.returncode == 0 and state.stdout.strip().lower() == "enabled":
+                    enabled_services.append(service)
+
+            if not enabled_services:
+                return True, [], ""
+
+            commands = [
+                f"/usr/sbin/networksetup -setnetworkserviceenabled {shlex.quote(service)} off"
+                for service in enabled_services
+            ]
+            script = (
+                "do shell script "
+                + json.dumps(" && ".join(commands))
+                + " with administrator privileges"
+            )
+            result = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if result.returncode != 0:
+                error = result.stderr.strip() or "Administrator authorization was cancelled."
+                return False, [], error
+            return True, enabled_services, ""
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, [], str(error)
+
+    if sys.platform == "win32":
+        try:
+            listed = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-NetAdapter | "
+                    "Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface } "
+                    "| Select-Object -ExpandProperty Name",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            enabled_services = [
+                line.strip()
+                for line in listed.stdout.splitlines()
+                if line.strip()
+            ]
+            if listed.returncode != 0:
+                return False, [], listed.stderr.strip() or "Could not list network adapters."
+
+            result = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-NetAdapter | "
+                    "Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface } "
+                    "| ForEach-Object { "
+                    "Start-Process netsh.exe "
+                    "-ArgumentList \"interface set interface `\"$($_.Name)`\" admin=disable\" "
+                    "-Verb RunAs -WindowStyle Hidden -Wait "
+                    "}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if result.returncode != 0:
+                return False, [], result.stderr.strip() or "Could not disable network adapters."
+            return True, enabled_services, ""
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, [], str(error)
+
+    if shutil.which("nmcli"):
+        try:
+            result = subprocess.run(
+                ["pkexec", "nmcli", "networking", "off"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if result.returncode == 0:
+                return True, [], ""
+            return False, [], result.stderr.strip() or "Could not disable networking."
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, [], str(error)
+
+    return False, [], "Network isolation is not supported on this Linux configuration."
+
+
+def restore_machine_network(enabled_services: list[str]) -> tuple[bool, str]:
+    """Restore network connectivity after machine isolation."""
+    if sys.platform == "darwin":
+        if not enabled_services:
+            return True, ""
+        try:
+            commands = [
+                f"/usr/sbin/networksetup -setnetworkserviceenabled {shlex.quote(service)} on"
+                for service in enabled_services
+            ]
+            script = (
+                "do shell script "
+                + json.dumps(" && ".join(commands))
+                + " with administrator privileges"
+            )
+            result = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if result.returncode != 0:
+                error = result.stderr.strip() or "Administrator authorization was cancelled."
+                return False, error
+            return True, ""
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, str(error)
+
+    if sys.platform == "win32":
+        try:
+            if enabled_services:
+                commands = "; ".join(
+                    "Start-Process netsh.exe "
+                    f"-ArgumentList 'interface set interface \"{service}\" admin=enable' "
+                    "-Verb RunAs -WindowStyle Hidden -Wait"
+                    for service in enabled_services
+                )
+                result = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-Command", commands],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+            else:
+                result = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-Command",
+                        "Get-NetAdapter | Where-Object { $_.HardwareInterface } "
+                        "| ForEach-Object { netsh interface set interface "
+                        "\"$($_.Name)\" admin=enable }",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+            if result.returncode != 0:
+                return False, result.stderr.strip() or "Could not restore network adapters."
+            return True, ""
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, str(error)
+
+    if shutil.which("nmcli"):
+        try:
+            result = subprocess.run(
+                ["pkexec", "nmcli", "networking", "on"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if result.returncode == 0:
+                return True, ""
+            return False, result.stderr.strip() or "Could not restore networking."
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, str(error)
+
+    return False, "Network restoration is not supported on this Linux configuration."
+
+
+class NetworkTrafficWidget(QWidget):
+    """Compact rolling graph of received and transmitted network bytes."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(18)
+        self.setFixedWidth(140)
+        self._samples: deque[tuple[int, int]] = deque(maxlen=40)
+        self._previous: tuple[int, int] | None = None
+        self._download_bps = 0
+        self._upload_bps = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._sample)
+        self._timer.start()
+        self._sample()
+
+    @staticmethod
+    def _network_totals() -> tuple[int, int] | None:
+        if psutil is None:
+            return None
+        counters = psutil.net_io_counters(pernic=False)
+        return int(counters.bytes_recv), int(counters.bytes_sent)
+
+    def _sample(self) -> None:
+        totals = self._network_totals()
+        if totals is None:
+            self._previous = None
+            self._download_bps = 0
+            self._upload_bps = 0
+            self._samples.append((0, 0))
+        elif self._previous is None:
+            self._previous = totals
+            self._download_bps = 0
+            self._upload_bps = 0
+            self._samples.append((0, 0))
+        else:
+            downloaded = max(0, totals[0] - self._previous[0])
+            uploaded = max(0, totals[1] - self._previous[1])
+            self._previous = totals
+            self._download_bps = downloaded
+            self._upload_bps = uploaded
+            self._samples.append((downloaded, uploaded))
+        self.setToolTip(
+            f"Network traffic\nDownload: {self._format_bytes(self._download_bps)} /s"
+            f"\nUpload: {self._format_bytes(self._upload_bps)} /s"
+        )
+        self.update()
+
+    @staticmethod
+    def _format_bytes(value: int) -> str:
+        units = ("B", "KB", "MB", "GB", "TB")
+        amount = float(max(0, value))
+        unit_index = 0
+        while amount >= 1024.0 and unit_index < len(units) - 1:
+            amount /= 1024.0
+            unit_index += 1
+        if unit_index == 0:
+            return f"{int(amount)} {units[unit_index]}"
+        return f"{amount:.1f} {units[unit_index]}"
+
+    def paintEvent(self, event) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        width = self.width()
+        height = self.height()
+
+        painter.fillRect(self.rect(), QColor("#fffdf3"))
+        painter.setPen(QPen(QColor("#b8ad8a"), 1))
+        painter.drawRect(0, 0, width - 1, height - 1)
+
+        if len(self._samples) < 2:
+            painter.end()
+            return
+
+        peak = max(
+            1024,
+            *(value for sample in self._samples for value in sample),
+        )
+        graph_width = width - 2
+        graph_height = height - 4
+        step = graph_width / max(1, len(self._samples) - 1)
+
+        painter.setPen(QPen(QColor("#d8d0b2"), 1))
+        painter.drawLine(1, height // 2, width - 2, height // 2)
+
+        download_points: list[tuple[float, float]] = []
+        upload_points: list[tuple[float, float]] = []
+        for index, (downloaded, uploaded) in enumerate(self._samples):
+            x = 1 + index * step
+            download_y = height - 2 - (downloaded / peak) * graph_height
+            upload_y = height - 2 - (uploaded / peak) * graph_height
+            download_points.append((x, download_y))
+            upload_points.append((x, upload_y))
+
+        painter.setPen(QPen(QColor("#2f80ed"), 1))
+        for index in range(1, len(download_points)):
+            x1, y1 = download_points[index - 1]
+            x2, y2 = download_points[index]
+            painter.drawLine(round(x1), round(y1), round(x2), round(y2))
+
+        painter.setPen(QPen(QColor("#2e8b57"), 1))
+        for index in range(1, len(upload_points)):
+            x1, y1 = upload_points[index - 1]
+            x2, y2 = upload_points[index]
+            painter.drawLine(round(x1), round(y1), round(x2), round(y2))
+        painter.end()
 
 
 def is_network_path(path: str) -> bool:
