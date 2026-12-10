@@ -321,56 +321,79 @@ the new package in a disposable account or VM before distributing it.
 
 ### Publishing and release alerts
 
-`make release` only builds locally. It never uploads or publishes anything.
-Upload the files from each runtime output directory to the same GitHub release,
-including the installer/AppImage, `.nupkg` files, `releases.<channel>.json` and
-`assets.<channel>.json`.
+Follow these steps to publish **4.0.0**. For a future release, substitute the
+new version and its exact `v`-prefixed tag.
 
-For a local upload of the current host's runtime, `make velo-upload` builds and
-then uploads to the GitHub release tagged `v<APP_VERSION>`. Velopack reads the
-token from `VPK_TOKEN`, `GITHUB_TOKEN`, or the ignored `GITHUB_TOKEN.txt` file:
+1. **Prepare the release commit on `main`.** Set `APP_VERSION = "4.0.0"` in
+   `src/version.py`. Commit all intended release changes, including the version
+   change, and push them to `origin/main`. Check `git status` first and review
+   what you stage; the release tag must identify the code used for the builds.
+   The working tree must be clean when a new tag is created, and no unrelated
+   changes should be staged when publishing.
 
-```bash
-make velo-upload
-```
+2. **Check the prerequisites.** Use an `origin` SSH URL beginning with
+   `git@github.com:` and ensure SSH push access works. On each build machine,
+   install the .NET SDK and provide a GitHub token with permission to write
+   repository contents and releases. Velopack and the publisher read
+   `VPK_TOKEN`, then `GITHUB_TOKEN`, or the ignored `GITHUB_TOKEN.txt` file.
+   Never commit the token. See the signing guidance above before distributing
+   public builds.
 
-Do not commit the token. It remains an ignored, machine-local secret. The
-target's upload remains draft unless the GitHub release is explicitly published.
-After all intended platform assets are uploaded, publish the stable release and
-edit `updates.json` on the default GitHub branch:
+3. **Build and upload each desired platform.** On each target OS and CPU
+   architecture, use the same release commit and run:
 
-```json
-{
-  "enabled": true,
-  "tag": "v3.1.0"
-}
-```
+   ```bash
+   make velo-upload
+   ```
 
-Use the exact published tag. Set `enabled` to `false` to stop future alerts.
-This file is fetched remotely, so changing it does not require rebuilding clients.
-It ships disabled until you are ready to announce a release.
+   This builds the application and Velopack package, then uploads the current
+   runtime's files to the GitHub release for `v4.0.0`. Repeat on the other
+   build machines. Alternatively, `make release` builds only; manually upload
+   all files from each `dist/releases/<runtime>/` directory to the same draft,
+   including the installer/AppImage, `.nupkg` files, and both
+   `releases.<channel>.json` and `assets.<channel>.json`.
 
-After every platform upload is complete, run:
+4. **Review the draft before publishing.** On the
+   [GitHub releases page](https://github.com/ldelaprade/WinFileForMacOS/releases),
+   check the release notes and confirm that all intended runtime assets are
+   present in the draft for `v4.0.0`. If GitHub shows an untagged draft, make
+   sure it is the intended release and there are no unrelated untagged drafts:
+   the publisher may select an untagged draft. If `v4.0.0` already exists as a
+   Git tag, verify it points to the release commit; the publisher will not move
+   an existing tag. Do not publish the draft manually before the next step.
 
-```bash
-make velo-publish
-```
+5. **Publish and enable alerts.** On the clean, pushed `main` release commit,
+   with no unrelated staged changes, run:
 
-The publish target verifies that `main` uses the SSH origin and the GitHub
-credential is available. It creates an annotated `v<APP_VERSION>` tag at the
-current commit and pushes it if needed; creating a new tag requires a clean
-working tree. An existing remote tag is fetched if missing locally, and
-conflicting tags are never overwritten. It commits and pushes only `updates.json`,
-then assigns the matching tag and
-publishes the existing draft release. This target deliberately requires
-`--confirm` internally so it cannot run accidentally from a dry run or typo.
+   ```bash
+   make velo-publish
+   ```
+
+   This creates and pushes an annotated `v4.0.0` tag if needed, writes
+   `{"enabled": true, "tag": "v4.0.0"}` to `updates.json`, commits and pushes
+   that policy, then publishes the existing draft as a stable release.
+   The Make target passes the required `--confirm` flag; it does not prompt.
+   The policy commit happens **before** publication, and the script's Git
+   commit includes anything already staged. If the command fails, inspect the
+   tag, `origin/main`, `updates.json`, and the GitHub release before retrying;
+   some steps may already have succeeded.
+
+6. **Verify.** Confirm that the release is published, stable, tagged `v4.0.0`,
+   and contains the intended downloads. Confirm that `updates.json` on the
+   default branch is enabled and names `v4.0.0`. Start an older packaged
+   version that includes release alerts, with startup checks enabled, to verify
+   the alert; version 4.0.0 itself will not alert for the same version.
+
+To stop future alerts, set `enabled` to `false` in `updates.json` and commit
+and push it to the default branch. The policy is fetched remotely, so changing
+it does not require rebuilding clients.
 
 Packaged applications check once at startup, in the background. A notification
 requires a newer, published stable GitHub release; binary installer assets are
 not required. Users can open the release page and build from its source archive.
 Drafts, prereleases, invalid JSON, timeouts and offline failures produce no
 alert. Source runs do not check.
-The user can choose **View Release**, **Later**, or disable startup checks with
+The user can choose **Check...**, **Later**, or disable startup checks with
 the dialog checkbox. To re-enable, set `updates/check_on_startup` to `true` in
 the existing `WinFileXP/WinFileXP` Qt settings.
 
