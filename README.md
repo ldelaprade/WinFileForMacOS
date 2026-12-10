@@ -277,6 +277,9 @@ You can also set `PYTHON` to a supported virtual environment's interpreter path.
 
 ### Cross-platform releases (Velopack)
 
+For published downloads by operating system and architecture, see
+[RELEASE.md](RELEASE.md).
+
 Install the [.NET SDK](https://dotnet.microsoft.com/download) on each build
 machine. If `vpk` is not already on `PATH`, `make release` installs the pinned
 CLI version into the ignored `.velopack/` directory:
