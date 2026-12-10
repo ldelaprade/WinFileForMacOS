@@ -25,6 +25,11 @@ from src.version import APP_VERSION
 
 
 class FileExplorerOpenTests(unittest.TestCase):
+    def test_network_traffic_excludes_loopback_interfaces(self):
+        self.assertTrue(NetworkTrafficWidget._is_loopback_interface("lo0"))
+        self.assertTrue(NetworkTrafficWidget._is_loopback_interface("Loopback Pseudo-Interface 1"))
+        self.assertFalse(NetworkTrafficWidget._is_loopback_interface("en0"))
+
     def test_macos_network_service_parser_skips_disabled_services(self):
         output = (
             "An Internet connection is not available for some services.\n"

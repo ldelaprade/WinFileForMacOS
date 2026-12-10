@@ -260,6 +260,15 @@ def restore_machine_network(enabled_services: list[str]) -> tuple[bool, str]:
 class NetworkTrafficWidget(QWidget):
     """Compact rolling graph of received and transmitted network bytes."""
 
+    @staticmethod
+    def _is_loopback_interface(name: str) -> bool:
+        normalized = name.strip().lower()
+        return (
+            normalized == "lo"
+            or normalized.startswith("lo")
+            or "loopback" in normalized
+        )
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedHeight(18)
@@ -278,8 +287,15 @@ class NetworkTrafficWidget(QWidget):
     def _network_totals() -> tuple[int, int] | None:
         if psutil is None:
             return None
-        counters = psutil.net_io_counters(pernic=False)
-        return int(counters.bytes_recv), int(counters.bytes_sent)
+        counters = psutil.net_io_counters(pernic=True)
+        received = 0
+        sent = 0
+        for name, counter in counters.items():
+            if NetworkTrafficWidget._is_loopback_interface(name):
+                continue
+            received += int(counter.bytes_recv)
+            sent += int(counter.bytes_sent)
+        return received, sent
 
     def _sample(self) -> None:
         totals = self._network_totals()
