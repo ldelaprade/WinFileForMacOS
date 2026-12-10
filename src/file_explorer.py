@@ -892,9 +892,11 @@ class ExplorerWindow(QMainWindow):
             dialog = ActionConfirmDialog(
                 title="Isolate from Network",
                 message=(
-                    "Disconnect this machine from wired, Wi-Fi, and other network services?\n\n"
-                    "Administrator authorization may be requested. "
-                    "Use the same control to restore network access."
+                    "Disconnect this machine from wired, Wi-Fi, and other network services?"
+                    "\n\nAdministrator authorization may be requested. "
+                    "\nUse the same control to restore network access."
+                    "\n\nWARNING: if in remote control mode, it will disrupt connection."
+                    "\n!!! There will be no way to restore network access from your remote location !!!\n"
                 ),
                 yes_label="Isolate",
                 no_label="Cancel",
