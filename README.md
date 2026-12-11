@@ -41,6 +41,10 @@ A classic Windows-inspired file manager for macOS, Windows, and Linux, built wit
   or enter part of a name. Double-click a result to open it, or select one and
   choose **Open Containing Folder**. Symbolic-link folders are not traversed.
 - Right-click an item in the right pane and choose **Copy file path** to copy its path as text.
+- **Edit** asks you to choose an application for each file extension. Afterwards,
+  its submenu offers the three most recently used applications for that extension,
+  plus **Other...** to choose another. Files without extensions always prompt.
+  Choose an app bundle on macOS, or an executable on Linux or Windows.
 - Git context menu: repository cloning and status, stage/unstage and restore selected items, staged diffs, commits, and repository initialization
 - SVN context menu: working-copy status, diffs, add selected items, commit selected items, and update
 - Custom tools under **More...** in the right-pane context menu, with persistent name/command configuration

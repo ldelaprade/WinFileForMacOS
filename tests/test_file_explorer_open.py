@@ -832,6 +832,106 @@ class FileExplorerOpenTests(unittest.TestCase):
                 ExplorerWindow._open_file(object(), str(movie))
             error.assert_called_once()
 
+    def test_edit_history_persists_per_extension_and_tracks_recent_use(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings_path = str(Path(directory) / "settings.ini")
+            window = MagicMock()
+            window._settings = QSettings(settings_path, QSettings.Format.IniFormat)
+            window._recent_edit_applications.side_effect = (
+                lambda path: ExplorerWindow._recent_edit_applications(window, path)
+            )
+            with patch("src.file_explorer.platform.system", return_value="Linux"), \
+                    patch("src.file_explorer.subprocess.Popen") as popen:
+                for app in ("/apps/Paint", "/apps/Gimp", "/apps/Third", "/apps/Fourth"):
+                    ExplorerWindow._launch_edit_application(window, "/files/image.PNG", app)
+                self.assertEqual(
+                    ExplorerWindow._recent_edit_applications(window, "/files/other.png"),
+                    ["/apps/Fourth", "/apps/Third", "/apps/Gimp"],
+                )
+                ExplorerWindow._launch_edit_application(window, "/files/image.png", "/apps/Gimp")
+                ExplorerWindow._launch_edit_application(window, "/files/report.pdf", "/apps/Pdf")
+                ExplorerWindow._launch_edit_application(window, "/files/README", "/apps/Text")
+                popen.assert_called_with(["/apps/Text", "/files/README"])
+
+            restored = MagicMock()
+            restored._settings = QSettings(settings_path, QSettings.Format.IniFormat)
+            self.assertEqual(
+                ExplorerWindow._recent_edit_applications(restored, "/files/image.png"),
+                ["/apps/Gimp", "/apps/Fourth", "/apps/Third"],
+            )
+            self.assertEqual(
+                ExplorerWindow._recent_edit_applications(restored, "/files/other.pdf"), ["/apps/Pdf"]
+            )
+            self.assertEqual(ExplorerWindow._recent_edit_applications(restored, "/files/README"), [])
+            self.assertEqual(ExplorerWindow._recent_edit_applications(restored, "/files/note.txt"), [])
+
+    def test_edit_menu_first_use_and_recent_app_actions_target_clicked_file(self):
+        app = QApplication.instance() or QApplication([])
+        window = MagicMock()
+        path = "/files/image.png"
+        window._recent_edit_applications.return_value = []
+        menu = QMenu()
+        ExplorerWindow._add_edit_action(window, menu, path)
+        self.assertEqual(menu.actions()[0].text(), "Edit")
+        self.assertIsNone(menu.actions()[0].menu())
+        menu.actions()[0].trigger()
+        window._choose_edit_application.assert_called_once_with(path)
+
+        window._recent_edit_applications.return_value = ["/Applications/Gimp.app", "/Applications/Paint.app"]
+        menu = QMenu()
+        ExplorerWindow._add_edit_action(window, menu, path)
+        submenu = menu.actions()[0].menu()
+        self.assertEqual([action.text() for action in submenu.actions()], ["Gimp", "Paint", "", "Other..."])
+        submenu.actions()[1].trigger()
+        window._launch_edit_application.assert_called_once_with(path, "/Applications/Paint.app")
+        submenu.actions()[-1].trigger()
+        self.assertEqual(window._choose_edit_application.call_count, 2)
+        app.processEvents()
+
+    def test_edit_chooser_selects_application_or_cancels(self):
+        window = MagicMock()
+        path = "/files/note.txt"
+        for system in ("Darwin", "Linux", "Windows"):
+            with self.subTest(system=system), \
+                    patch("src.file_explorer.platform.system", return_value=system), \
+                    patch("src.file_explorer.QFileDialog.getOpenFileName",
+                          return_value=("/apps/Editor", "")) as chooser:
+                ExplorerWindow._choose_edit_application(window, path)
+                chooser.assert_called_once()
+                window._launch_edit_application.assert_called_once_with(path, "/apps/Editor")
+                window._launch_edit_application.reset_mock()
+        with patch("src.file_explorer.QFileDialog.getOpenFileName", return_value=("", "")):
+            ExplorerWindow._choose_edit_application(window, path)
+        window._launch_edit_application.assert_not_called()
+
+    def test_edit_launch_handles_special_paths_and_does_not_remember_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            window = MagicMock()
+            window._settings = QSettings(str(Path(directory) / "settings.ini"), QSettings.Format.IniFormat)
+            window._recent_edit_applications.side_effect = (
+                lambda path: ExplorerWindow._recent_edit_applications(window, path)
+            )
+            path = '/files/notes ";$ test.txt'
+            application = "/Applications/My Editor.app"
+            with patch("src.file_explorer.platform.system", return_value="Darwin"), \
+                    patch("src.file_explorer.subprocess.run") as run:
+                ExplorerWindow._launch_edit_application(window, path, application)
+            run.assert_called_once_with(
+                ["open", "-a", application, path], check=True, capture_output=True, text=True
+            )
+            failure = subprocess.CalledProcessError(1, ["open"], stderr="Application not found")
+            with patch("src.file_explorer.platform.system", return_value="Darwin"), \
+                    patch("src.file_explorer.subprocess.run", side_effect=failure), \
+                    patch("src.file_explorer.QMessageBox.critical") as error:
+                ExplorerWindow._launch_edit_application(window, path, "/missing/Editor.app")
+            error.assert_called_once_with(window, "Edit failed", "Application not found")
+            with patch("src.file_explorer.platform.system", return_value="Linux"), \
+                    patch("src.file_explorer.subprocess.Popen", side_effect=OSError("cannot launch")), \
+                    patch("src.file_explorer.QMessageBox.critical") as error:
+                ExplorerWindow._launch_edit_application(window, path, "/missing/editor")
+            error.assert_called_once_with(window, "Edit failed", "cannot launch")
+            self.assertEqual(ExplorerWindow._recent_edit_applications(window, path), [application])
+
     def test_copy_file_path_copies_text_and_clears_file_clipboard(self):
         window = MagicMock()
         window._clipboard_paths = ["/old"]
@@ -966,11 +1066,14 @@ class CustomToolsUiTests(unittest.TestCase):
                     self.assertEqual(window._add_custom_tools_menu.call_args.args[1], expected)
                     if row is None:
                         window._add_application_trash_action.assert_not_called()
+                        window._add_edit_action.assert_not_called()
                     else:
                         self.assertEqual(
                             window._add_application_trash_action.call_args.args[1], expected,
                         )
+                        self.assertEqual(window._add_edit_action.call_args.args[1], expected)
                     window._add_application_trash_action.reset_mock()
+                    window._add_edit_action.reset_mock()
                 view.close()
 
     def test_configure_persists_tools_and_cancel_leaves_them_unchanged(self):

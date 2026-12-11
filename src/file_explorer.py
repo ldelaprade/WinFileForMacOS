@@ -1433,19 +1433,6 @@ class ExplorerWindow(QMainWindow):
         return moved_count > 0 or copied_count > 0 or not failures
 
     def _show_context_menu(self, pos: QPoint) -> None:
-        menu = QMenu(self)
-        menu.addAction(self.new_window_action)
-        menu.addSeparator()
-        menu.addAction("Open", self.open_selected)
-        menu.addAction("Edit", self.edit_selected)
-        menu.addAction("Rename...", self.rename_selected)
-        delete_label = "Move to Trash..." if self._trash_mode_enabled else "Delete..."
-        menu.addAction(delete_label, self.delete_selected)
-        menu.addSeparator()
-        menu.addAction("New Folder...", self.new_folder)
-        menu.addAction("New File...", self.new_file)
-        menu.addAction("Open Terminal", self.open_terminal)
-        menu.addAction("Refresh", self.refresh)
         source = self.sender()
         target = self.current_path()
         clicked_target = None
@@ -1459,6 +1446,23 @@ class ExplorerWindow(QMainWindow):
             if item is not None:
                 target = item.data(Qt.ItemDataRole.UserRole) or target
                 clicked_target = target
+
+        menu = QMenu(self)
+        menu.addAction(self.new_window_action)
+        menu.addSeparator()
+        menu.addAction("Open", self.open_selected)
+        if clicked_target is not None and not os.path.isdir(clicked_target):
+            self._add_edit_action(menu, clicked_target)
+        else:
+            menu.addAction("Edit", self.edit_selected)
+        menu.addAction("Rename...", self.rename_selected)
+        delete_label = "Move to Trash..." if self._trash_mode_enabled else "Delete..."
+        menu.addAction(delete_label, self.delete_selected)
+        menu.addSeparator()
+        menu.addAction("New Folder...", self.new_folder)
+        menu.addAction("New File...", self.new_file)
+        menu.addAction("Open Terminal", self.open_terminal)
+        menu.addAction("Refresh", self.refresh)
         menu.addSeparator()
         self._add_git_menu(menu, clicked_target)
         self._add_svn_menu(menu)
@@ -3357,32 +3361,85 @@ class ExplorerWindow(QMainWindow):
 
     def edit_selected(self) -> None:
         paths = self.selected_paths()
-        if not paths:
-            return
-        path = paths[0]
-        if os.path.isdir(path):
+        if paths and not os.path.isdir(paths[0]):
+            self._choose_edit_application(paths[0])
+
+    def _recent_edit_applications(self, path: str) -> list[str]:
+        extension = Path(path).suffix.casefold()
+        if not extension:
+            return []
+        stored = self._settings.value(f"edit/applications/{extension}", "[]", type=str)
+        try:
+            applications = json.loads(stored)
+            if (not isinstance(applications, list) or len(applications) > 3
+                    or not all(isinstance(app, str) and app for app in applications)):
+                raise ValueError("Invalid application list")
+            return applications
+        except (ValueError, TypeError) as error:
+            QMessageBox.warning(self, "Edit", f"Could not read saved applications: {error}")
+            return []
+
+    def _add_edit_action(self, menu: QMenu, path: str) -> None:
+        applications = self._recent_edit_applications(path)
+        if not applications:
+            menu.addAction("Edit", lambda: self._choose_edit_application(path))
             return
 
-        import platform
-        import shutil
+        edit_menu = QMenu("Edit", menu)
+        menu.addMenu(edit_menu)
+        for application in applications:
+            name = Path(application).name
+            if name.lower().endswith((".app", ".exe")):
+                name = Path(name).stem
+            action = edit_menu.addAction(
+                name,
+                lambda checked=False, app=application: self._launch_edit_application(path, app),
+            )
+            action.setToolTip(application)
+        edit_menu.addSeparator()
+        edit_menu.addAction("Other...", lambda: self._choose_edit_application(path))
+
+    def _choose_edit_application(self, path: str) -> None:
+        system = platform.system()
+        if system == "Darwin":
+            directory, file_filter = "/Applications", "Applications (*.app)"
+        elif system == "Windows":
+            directory = os.environ.get("ProgramFiles", "C:\\Program Files")
+            file_filter = "Applications (*.exe *.com);;All files (*)"
+        else:
+            directory, file_filter = "/usr/bin", "All files (*)"
+        application, _ = QFileDialog.getOpenFileName(
+            self, "Choose an application", directory, file_filter
+        )
+        if application:
+            self._launch_edit_application(path, application)
+
+    def _launch_edit_application(self, path: str, application: str) -> None:
         try:
-            if platform.system() == "Darwin":  # macOS
-                os.system(f'open -a TextEdit "{path}"')
-            elif platform.system() == "Linux":
-                # Try common text editors in order of preference
-                editors = ["geany","code", "gedit", "kate", "mousepad", "leafpad", "nano"]
-                for editor in editors:
-                    if shutil.which(editor):
-                        os.system(f'{editor} "{path}" &')
-                        return
-                # Fallback to xdg-open if no specific editor found
-                os.system(f'xdg-open "{path}"')
-            elif platform.system() == "Windows":
-                os.system(f'notepad "{path}"')
+            if platform.system() == "Darwin":
+                subprocess.run(
+                    ["open", "-a", application, path],
+                    check=True, capture_output=True, text=True,
+                )
             else:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+                subprocess.Popen([application, path])
+        except subprocess.CalledProcessError as error:
+            QMessageBox.critical(self, "Edit failed", error.stderr.strip() or str(error))
+            return
         except OSError as error:
             QMessageBox.critical(self, "Edit failed", str(error))
+            return
+
+        extension = Path(path).suffix.casefold()
+        if extension:
+            recent = self._recent_edit_applications(path)
+            recent = [item for item in recent if os.path.normcase(item) != os.path.normcase(application)]
+            self._settings.setValue(
+                f"edit/applications/{extension}", json.dumps([application, *recent][:3])
+            )
+            self._settings.sync()
+            if self._settings.status() != QSettings.Status.NoError:
+                QMessageBox.warning(self, "Edit", "Could not save recent applications.")
 
     def copy_selected(self) -> None:
         self._copy_paths(self.selected_paths())
