@@ -6,6 +6,7 @@ import json
 import shlex
 import shutil
 import stat
+import struct
 import sys
 import threading
 from collections import deque
@@ -3400,12 +3401,30 @@ class ExplorerWindow(QMainWindow):
         edit_menu.addAction("Other...", lambda: self._choose_edit_application(path))
 
     def _choose_edit_application(self, path: str) -> None:
+        application = ""
         system = platform.system()
         if system == "Darwin":
             directory, file_filter = "/Applications", "Applications (*.app)"
         elif system == "Windows":
-            directory = os.environ.get("ProgramFiles", "C:\\Program Files")
-            file_filter = "Applications (*.exe *.com);;All files (*)"
+            executables = ExplorerWindow._windows_path_executables()
+            if not executables:
+                QMessageBox.information(
+                    self,
+                    "Choose an application",
+                    "No executable (.exe) files were found in the directories listed in PATH.",
+                )
+                return
+            application, accepted = QInputDialog.getItem(
+                self,
+                "Choose an application",
+                "Application:",
+                executables,
+                0,
+                False,
+            )
+            if accepted and application:
+                self._launch_edit_application(path, application)
+            return
         else:
             directory, file_filter = "/usr/bin", "All files (*)"
         application, _ = QFileDialog.getOpenFileName(
@@ -3413,6 +3432,69 @@ class ExplorerWindow(QMainWindow):
         )
         if application:
             self._launch_edit_application(path, application)
+
+    @staticmethod
+    def _windows_path_executables() -> list[str]:
+        executables: dict[str, str] = {}
+        for directory in os.environ.get("PATH", "").split(os.pathsep):
+            directory = directory.strip().strip('"')
+            if not directory:
+                continue
+            try:
+                entries = os.listdir(directory)
+            except (OSError, TypeError):
+                continue
+            for entry in entries:
+                if not entry.lower().endswith(".exe"):
+                    continue
+                full_path = os.path.join(directory, entry)
+                if not os.path.isfile(full_path):
+                    continue
+                if (not ExplorerWindow._is_windows_gui_executable(full_path)
+                        and not ExplorerWindow._is_windows_app_alias(full_path)):
+                    continue
+                executables.setdefault(entry.casefold(), entry)
+        return sorted(executables.values(), key=str.casefold)
+
+    @staticmethod
+    def _is_windows_gui_executable(path: str) -> bool:
+        try:
+            with open(path, "rb") as executable:
+                dos_header = executable.read(64)
+                if len(dos_header) != 64 or dos_header[:2] != b"MZ":
+                    return False
+                pe_offset = struct.unpack_from("<I", dos_header, 60)[0]
+                executable.seek(pe_offset)
+                pe_signature = executable.read(4)
+                if pe_signature != b"PE\x00\x00":
+                    return False
+                coff_header = executable.read(20)
+                if len(coff_header) != 20:
+                    return False
+                optional_header_size = struct.unpack_from("<H", coff_header, 16)[0]
+                if optional_header_size < 68:
+                    return False
+                optional_header = executable.read(optional_header_size)
+                if len(optional_header) < 68:
+                    return False
+                subsystem = struct.unpack_from("<H", optional_header, 68)[0]
+                return subsystem == 2
+        except (OSError, struct.error):
+            return False
+
+    @staticmethod
+    def _is_windows_app_alias(path: str) -> bool:
+        windows_apps = os.environ.get("LOCALAPPDATA")
+        if not windows_apps:
+            return False
+        alias_directory = os.path.normcase(
+            os.path.abspath(os.path.join(windows_apps, "Microsoft", "WindowsApps"))
+        )
+        resolved_path = os.path.normcase(os.path.abspath(path))
+        try:
+            return os.path.commonpath((alias_directory, resolved_path)) == alias_directory
+        except ValueError:
+            return False
 
     def _launch_edit_application(self, path: str, application: str) -> None:
         try:

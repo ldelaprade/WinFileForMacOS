@@ -891,7 +891,7 @@ class FileExplorerOpenTests(unittest.TestCase):
     def test_edit_chooser_selects_application_or_cancels(self):
         window = MagicMock()
         path = "/files/note.txt"
-        for system in ("Darwin", "Linux", "Windows"):
+        for system in ("Darwin", "Linux"):
             with self.subTest(system=system), \
                     patch("src.file_explorer.platform.system", return_value=system), \
                     patch("src.file_explorer.QFileDialog.getOpenFileName",
@@ -900,9 +900,128 @@ class FileExplorerOpenTests(unittest.TestCase):
                 chooser.assert_called_once()
                 window._launch_edit_application.assert_called_once_with(path, "/apps/Editor")
                 window._launch_edit_application.reset_mock()
-        with patch("src.file_explorer.QFileDialog.getOpenFileName", return_value=("", "")):
+        with patch("src.file_explorer.platform.system", return_value="Linux"), \
+                patch("src.file_explorer.QFileDialog.getOpenFileName", return_value=("", "")):
             ExplorerWindow._choose_edit_application(window, path)
         window._launch_edit_application.assert_not_called()
+
+    def test_windows_edit_chooser_lists_path_executables_and_launches_name(self):
+        window = MagicMock()
+        path = r"C:\files\image.png"
+        with patch("src.file_explorer.platform.system", return_value="Windows"), \
+                patch.object(
+                    ExplorerWindow,
+                    "_windows_path_executables",
+                    return_value=["mspaint.exe", "notepad.exe"],
+                ), \
+                patch("src.file_explorer.QInputDialog.getItem",
+                      return_value=("mspaint.exe", True)) as chooser:
+            ExplorerWindow._choose_edit_application(window, path)
+        chooser.assert_called_once()
+        window._launch_edit_application.assert_called_once_with(path, "mspaint.exe")
+
+    def test_windows_edit_chooser_cancels_without_launching(self):
+        window = MagicMock()
+        with patch("src.file_explorer.platform.system", return_value="Windows"), \
+                patch.object(
+                    ExplorerWindow,
+                    "_windows_path_executables",
+                    return_value=["mspaint.exe"],
+                ), \
+                patch("src.file_explorer.QInputDialog.getItem",
+                      return_value=("mspaint.exe", False)):
+            ExplorerWindow._choose_edit_application(window, r"C:\files\image.png")
+        window._launch_edit_application.assert_not_called()
+
+    def test_windows_edit_launches_executable_name_without_full_path(self):
+        window = MagicMock()
+        window._recent_edit_applications.return_value = []
+        window._settings.status.return_value = QSettings.Status.NoError
+        with patch("src.file_explorer.platform.system", return_value="Windows"), \
+                patch("src.file_explorer.subprocess.Popen") as popen:
+            ExplorerWindow._launch_edit_application(
+                window,
+                r"C:\files\image.png",
+                "mspaint.exe",
+            )
+        popen.assert_called_once_with(["mspaint.exe", r"C:\files\image.png"])
+
+    def test_windows_path_executables_are_deduplicated_and_sorted(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            gui_executables = ("Paint.EXE", "notepad.exe")
+            for name in gui_executables:
+                Path(first, name).write_bytes(b"MZ" + (b"\0" * 62))
+            Path(first, "notes.txt").touch()
+            Path(second, "paint.exe").write_bytes(b"MZ" + (b"\0" * 62))
+            Path(second, "cmd.exe").write_bytes(b"MZ" + (b"\0" * 62))
+            with patch.dict(
+                "src.file_explorer.os.environ",
+                {"PATH": os.pathsep.join((first, second))},
+                clear=True,
+            ), patch.object(
+                ExplorerWindow,
+                "_is_windows_gui_executable",
+                side_effect=lambda path: Path(path).name.lower() != "cmd.exe",
+            ), patch.object(
+                ExplorerWindow,
+                "_is_windows_app_alias",
+                return_value=False,
+            ):
+                executables = ExplorerWindow._windows_path_executables()
+        self.assertEqual(executables, ["notepad.exe", "Paint.EXE"])
+
+    def test_windows_gui_filter_excludes_console_pe_subsystem(self):
+        pe_data = bytearray(160)
+        pe_data[:2] = b"MZ"
+        pe_offset = 64
+        import struct
+        struct.pack_into("<I", pe_data, 60, pe_offset)
+        pe_data[64:68] = b"PE\x00\x00"
+        pe_data[68:70] = b"\x64\x86"
+        pe_data[84:86] = struct.pack("<H", 96)
+        subsystem_offset = pe_offset + 24 + 68
+        struct.pack_into("<H", pe_data, subsystem_offset, 3)
+
+        with tempfile.TemporaryDirectory() as directory:
+            console_executable = Path(directory, "cmd.exe")
+            console_executable.write_bytes(pe_data)
+            self.assertFalse(
+                ExplorerWindow._is_windows_gui_executable(str(console_executable))
+            )
+
+    def test_windows_gui_filter_accepts_gui_pe_subsystem(self):
+        pe_data = bytearray(160)
+        pe_data[:2] = b"MZ"
+        pe_offset = 64
+        import struct
+        struct.pack_into("<I", pe_data, 60, pe_offset)
+        pe_data[64:68] = b"PE\x00\x00"
+        pe_data[68:70] = b"\x64\x86"
+        pe_data[84:86] = struct.pack("<H", 96)
+        subsystem_offset = pe_offset + 24 + 68
+        struct.pack_into("<H", pe_data, subsystem_offset, 2)
+
+        with tempfile.TemporaryDirectory() as directory:
+            gui_executable = Path(directory, "paint.exe")
+            gui_executable.write_bytes(pe_data)
+            self.assertTrue(
+                ExplorerWindow._is_windows_gui_executable(str(gui_executable))
+            )
+
+    def test_windows_app_alias_is_recognized_separately_from_pe(self):
+        with tempfile.TemporaryDirectory() as local_app_data:
+            windows_apps = Path(local_app_data, "Microsoft", "WindowsApps")
+            windows_apps.mkdir(parents=True)
+            alias = windows_apps / "mspaint.exe"
+            alias.touch()
+            with patch.dict(
+                "src.file_explorer.os.environ",
+                {"LOCALAPPDATA": local_app_data},
+                clear=True,
+            ):
+                self.assertTrue(
+                    ExplorerWindow._is_windows_app_alias(str(alias))
+                )
 
     def test_edit_launch_handles_special_paths_and_does_not_remember_failures(self):
         with tempfile.TemporaryDirectory() as directory:
