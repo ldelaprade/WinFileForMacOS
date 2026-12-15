@@ -154,6 +154,7 @@ from .airs_vfs import (
     unmount_drive,
 )
 from .navigation_state import NavigationHistory
+from .release_updates import REPOSITORY
 from .drive_report import DriveReportWidget
 from .folder_archive import (
     PackError, find_mkisofs, pack_folder,
@@ -873,6 +874,16 @@ class ExplorerWindow(QMainWindow):
         file_menu.addAction(self.new_window_action)
         file_menu.addSeparator()
         file_menu.addAction(self.close_window_action)
+        help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction("Github", self._open_github_project)
+
+    def _open_github_project(self) -> None:
+        url = QUrl(f"https://github.com/{REPOSITORY}")
+        if not QDesktopServices.openUrl(url):
+            QMessageBox.warning(
+                self, "Open GitHub",
+                f"Could not open the project page in your browser:\n{url.toString()}",
+            )
 
     def _on_trash_mode_toggled(self, enabled: bool) -> None:
         self._settings.setValue(self._TRASH_MODE_SETTINGS_KEY, enabled)

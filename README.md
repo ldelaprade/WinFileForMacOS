@@ -20,6 +20,7 @@ A classic Windows-inspired file manager for macOS, Windows, and Linux, built wit
 - Sidebar sections: Favorites, File System, Network
 - Navigation toolbar (Back, Forward, Up, address bar)
 - Status bar (item count and selected size)
+- **Help > Github** opens the project repository in your default web browser.
 - Context menu operations (Open, Rename, Delete/Move to Trash, New Folder..., New File..., Refresh)
 - Global system Trash mode toggle beside Refresh; when enabled, selected items go to the OS Trash/Recycle Bin
 - On macOS, right-click an `.app` bundle in Details or Thumbnails and choose

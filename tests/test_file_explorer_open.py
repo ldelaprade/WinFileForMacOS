@@ -10,11 +10,11 @@ from unittest.mock import MagicMock, patch
 from PySide6.QtCore import (
     QDir, QEvent, QEventLoop, QFileInfo, QMimeData, QPoint, QPointF, QSettings, Qt, QTimer, QUrl,
 )
-from PySide6.QtGui import QContextMenuEvent, QIcon, QMouseEvent, QPixmap, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QAction, QContextMenuEvent, QIcon, QMouseEvent, QPixmap, QStandardItem, QStandardItemModel
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileSystemModel, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QStyle, QTreeView,
+    QMenu, QMenuBar, QMessageBox, QStyle, QTreeView,
 )
 
 from src.airs_vfs.drive import DriveError
@@ -27,6 +27,32 @@ from src.windows_applications import ApplicationDiscovery, WindowsApplication
 
 
 class FileExplorerOpenTests(unittest.TestCase):
+    def test_help_menu_opens_github_project_and_reports_browser_failure(self):
+        QApplication.instance() or QApplication([])
+        window = MagicMock()
+        menu_bar = QMenuBar()
+        window.menuBar.return_value = menu_bar
+        window.new_window_action = QAction("New Window", menu_bar)
+        window.close_window_action = QAction("Close Window", menu_bar)
+        window._open_github_project.side_effect = (
+            lambda: ExplorerWindow._open_github_project(window)
+        )
+        ExplorerWindow._setup_menus(window)
+        self.assertEqual([action.text() for action in menu_bar.actions()], ["&File", "&Help"])
+        file_actions = menu_bar.actions()[0].menu().actions()
+        self.assertIs(file_actions[0], window.new_window_action)
+        self.assertIs(file_actions[-1], window.close_window_action)
+        help_actions = menu_bar.actions()[1].menu().actions()
+        self.assertEqual([action.text() for action in help_actions], ["Github"])
+        for opened in (True, False):
+            with self.subTest(opened=opened), \
+                    patch("src.file_explorer.QDesktopServices.openUrl", return_value=opened) as open_url, \
+                    patch("src.file_explorer.QMessageBox.warning") as warning:
+                help_actions[0].trigger()
+                open_url.assert_called_once_with(QUrl("https://github.com/ldelaprade/WinFileForMacOS"))
+                self.assertEqual(warning.call_count, 0 if opened else 1)
+        menu_bar.close()
+
     def test_network_traffic_excludes_loopback_interfaces(self):
         self.assertTrue(NetworkTrafficWidget._is_loopback_interface("lo0"))
         self.assertTrue(NetworkTrafficWidget._is_loopback_interface("Loopback Pseudo-Interface 1"))
