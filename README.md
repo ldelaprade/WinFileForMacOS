@@ -44,7 +44,17 @@ A classic Windows-inspired file manager for macOS, Windows, and Linux, built wit
 - **Edit** asks you to choose an application for each file extension. Afterwards,
   its submenu offers the three most recently used applications for that extension,
   plus **Other...** to choose another. Files without extensions always prompt.
-  Choose an app bundle on macOS, or an executable on Linux or Windows.
+  Choose an app bundle on macOS, or an executable on Linux. On Windows, a
+  resizable thumbnail chooser has **Installed applications** (the default) and
+  **From PATH** tabs, with native icons when available. Installed applications
+  come from user/machine App Paths registry entries (32-bit and 64-bit views)
+  and conventional Start Menu shortcuts; Store-only activation entries are not
+  included. Discovery runs in the background without scanning Program Files.
+  Search filters both tabs; **Browse...** selects an executable not listed.
+  Select an app and click **Open**, or double-click it. Hover to see its path.
+  Start Menu choices retain shortcut arguments and working directories, including
+  when selected again from recent applications. Discovery errors are available
+  through **Details...** without preventing selection from other sources.
 - Git context menu: repository cloning and status, stage/unstage and restore selected items, staged diffs, commits, and repository initialization
 - SVN context menu: working-copy status, diffs, add selected items, commit selected items, and update
 - Custom tools under **More...** in the right-pane context menu, with persistent name/command configuration

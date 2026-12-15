@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+import os
 import re
 from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, unquote, urlsplit
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QFileInfo, QObject, QRunnable, QSize, Qt, QThreadPool, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeyEvent, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFileIconProvider,
     QFormLayout,
     QGroupBox,
     QHeaderView,
@@ -27,12 +29,14 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QSpinBox,
     QPushButton,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )
 
 from .folder_archive import PACK_FORMATS, PackError, validate_destination
+from .windows_applications import ApplicationDiscovery, discover_windows_applications
 
 if TYPE_CHECKING:
     from .git_operations import GitBranchInfo, GitChanges, GitRestoreChanges
@@ -41,6 +45,176 @@ if TYPE_CHECKING:
 
 _GIT_HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _DIFF_LINE_NUMBER_WIDTH = 13
+
+
+class _ApplicationDiscoverySignals(QObject):
+    completed = Signal(object)
+
+
+class _ApplicationDiscoveryWorker(QRunnable):
+    def __init__(self, path_loader: Callable[[], list[str]]) -> None:
+        super().__init__()
+        self.path_loader = path_loader
+        self.signals = _ApplicationDiscoverySignals()
+
+    def run(self) -> None:
+        self.signals.completed.emit(discover_windows_applications(self.path_loader))
+
+
+class ApplicationChooserDialog(QDialog):
+    def __init__(
+        self, path_loader: Callable[[], list[str]], parent: QMainWindow | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._closed = False
+        self._browsed_application = ""
+        self._discovery_errors: list[str] = []
+        self.setWindowTitle("Choose an application")
+        available = self.screen().availableGeometry().size()
+        self.resize(min(760, int(available.width() * 0.8)),
+                    min(540, int(available.height() * 0.8)))
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Select an application to open the file:", self))
+        self.search_edit = QLineEdit(self)
+        self.search_edit.setPlaceholderText("Search applications...")
+        self.search_edit.setClearButtonEnabled(True)
+        layout.addWidget(self.search_edit)
+        self.tabs = QTabWidget(self)
+        self.installed_list = self._create_application_list()
+        self.path_list = self._create_application_list()
+        self.tabs.addTab(self.installed_list, "Installed applications")
+        self.tabs.addTab(self.path_list, "From PATH")
+        layout.addWidget(self.tabs, 1)
+        row = QHBoxLayout()
+        self.discovery_status = QLabel("Finding applications...", self)
+        self.discovery_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.discovery_status.setWordWrap(True)
+        row.addWidget(self.discovery_status, 1)
+        self.details_button = QPushButton("Details...", self)
+        self.details_button.setVisible(False)
+        self.details_button.clicked.connect(self._show_discovery_errors)
+        row.addWidget(self.details_button)
+        layout.addLayout(row)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Open | QDialogButtonBox.StandardButton.Cancel, self,
+        )
+        self.browse_button = buttons.addButton("Browse...", QDialogButtonBox.ButtonRole.ActionRole)
+        self.browse_button.clicked.connect(self._browse_application)
+        self.open_button = buttons.button(QDialogButtonBox.StandardButton.Open)
+        self.open_button.setEnabled(False)
+        self.tabs.currentChanged.connect(self._update_open_button)
+        self.search_edit.textChanged.connect(self._filter_applications)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.search_edit.setFocus()
+        self.finished.connect(self._finished)
+        self.worker = _ApplicationDiscoveryWorker(path_loader)
+        self.worker.signals.completed.connect(
+            self._applications_loaded, Qt.ConnectionType.QueuedConnection,
+        )
+        QThreadPool.globalInstance().start(self.worker)
+
+    def _create_application_list(self) -> QListWidget:
+        view = QListWidget(self)
+        view.setViewMode(QListWidget.ViewMode.IconMode)
+        view.setMovement(QListWidget.Movement.Static)
+        view.setResizeMode(QListWidget.ResizeMode.Adjust)
+        view.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        view.setIconSize(QSize(48, 48))
+        view.setGridSize(QSize(132, 104))
+        view.setWordWrap(True)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        view.currentItemChanged.connect(self._update_open_button)
+        view.itemActivated.connect(self.accept)
+        return view
+
+    @Slot(object)
+    def _applications_loaded(self, result: ApplicationDiscovery) -> None:
+        if self._closed:
+            return
+        provider = QFileIconProvider()
+        for application in result.installed:
+            self._add_application(
+                self.installed_list, provider, application.path, application.name,
+                f"{application.executable}\n{application.path}"
+                if application.path != application.executable else application.path,
+            )
+        for path in result.from_path:
+            self._add_application(self.path_list, provider, path, Path(path).name, path)
+        self._filter_applications()
+        if not result.installed and not result.from_path:
+            message = "No applications found. Use Browse... to choose an executable."
+        else:
+            message = (
+                f"{len(result.installed)} installed applications; "
+                f"{len(result.from_path)} from PATH."
+            )
+        self._discovery_errors = result.errors
+        if result.errors:
+            message += " Some locations could not be read."
+        self.discovery_status.setText(message)
+        self.details_button.setVisible(bool(result.errors))
+
+    @staticmethod
+    def _add_application(
+        view: QListWidget, provider: QFileIconProvider, path: str, name: str, tooltip: str,
+    ) -> None:
+        icon = provider.icon(QFileInfo(path))
+        if icon.isNull():
+            icon = provider.icon(QFileIconProvider.IconType.File)
+        item = QListWidgetItem(icon, name)
+        item.setData(Qt.ItemDataRole.UserRole, path)
+        item.setToolTip(tooltip)
+        view.addItem(item)
+
+    def _filter_applications(self) -> None:
+        query = self.search_edit.text().strip().casefold()
+        for view in (self.installed_list, self.path_list):
+            for index in range(view.count()):
+                item = view.item(index)
+                item.setHidden(query not in f"{item.text()}\n{item.toolTip()}".casefold())
+            current = view.currentItem()
+            if current is None or current.isHidden():
+                view.setCurrentRow(next(
+                    (i for i in range(view.count()) if not view.item(i).isHidden()), -1,
+                ))
+        self._update_open_button()
+
+    def _update_open_button(self) -> None:
+        self.open_button.setEnabled(bool(self.selected_application()))
+
+    def _show_discovery_errors(self) -> None:
+        QMessageBox.warning(
+            self, "Application discovery", "\n".join(self._discovery_errors),
+        )
+
+    def _browse_application(self) -> None:
+        application, _filter = QFileDialog.getOpenFileName(
+            self, "Choose an application", os.environ.get("ProgramFiles", ""),
+            "Applications (*.exe)",
+        )
+        if not application:
+            return
+        if not application.lower().endswith(".exe") or not os.path.isfile(application):
+            QMessageBox.warning(self, "Choose an application", "Choose an existing executable (.exe).")
+            return
+        self._browsed_application = application
+        self.accept()
+
+    def _finished(self) -> None:
+        self._closed = True
+
+    def selected_application(self) -> str:
+        if self._browsed_application:
+            return self._browsed_application
+        view = self.installed_list if self.tabs.currentIndex() == 0 else self.path_list
+        item = view.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None and not item.isHidden() else ""
+
+    def accept(self) -> None:
+        if self.selected_application():
+            super().accept()
 
 
 def _number_git_diff_lines(diff: str) -> str:

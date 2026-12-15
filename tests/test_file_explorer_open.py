@@ -8,20 +8,22 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from PySide6.QtCore import (
-    QDir, QEvent, QEventLoop, QMimeData, QPoint, QPointF, QSettings, Qt, QTimer, QUrl,
+    QDir, QEvent, QEventLoop, QFileInfo, QMimeData, QPoint, QPointF, QSettings, Qt, QTimer, QUrl,
 )
-from PySide6.QtGui import QContextMenuEvent, QMouseEvent, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QContextMenuEvent, QIcon, QMouseEvent, QPixmap, QStandardItem, QStandardItemModel
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileSystemModel, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QTreeView,
+    QMenu, QMessageBox, QStyle, QTreeView,
 )
 
 from src.airs_vfs.drive import DriveError
-from src.dialogs import CustomToolsDialog
+from src.dialogs import ApplicationChooserDialog, CustomToolsDialog
 from src.dragdrop_views import ConfirmingDropTreeView, FileDragListWidget
 from src.file_explorer import ExplorerWindow, _DiskUnmountWorker, _VfsUnmountWorker
 from src.network_panel import NetworkTrafficWidget, _parse_macos_network_services
 from src.version import APP_VERSION
+from src.windows_applications import ApplicationDiscovery, WindowsApplication
 
 
 class FileExplorerOpenTests(unittest.TestCase):
@@ -905,20 +907,23 @@ class FileExplorerOpenTests(unittest.TestCase):
             ExplorerWindow._choose_edit_application(window, path)
         window._launch_edit_application.assert_not_called()
 
-    def test_windows_edit_chooser_lists_path_executables_and_launches_name(self):
+    def test_windows_edit_chooser_lists_path_executables_and_launches_selection(self):
         window = MagicMock()
         path = r"C:\files\image.png"
+        applications = [r"C:\Windows\mspaint.exe", r"C:\Windows\notepad.exe"]
         with patch("src.file_explorer.platform.system", return_value="Windows"), \
                 patch.object(
                     ExplorerWindow,
                     "_windows_path_executables",
-                    return_value=["mspaint.exe", "notepad.exe"],
-                ), \
-                patch("src.file_explorer.QInputDialog.getItem",
-                      return_value=("mspaint.exe", True)) as chooser:
+                    return_value=applications,
+                ) as loader, \
+                patch("src.file_explorer.ApplicationChooserDialog") as chooser:
+            chooser.return_value.exec.return_value = QDialog.Accepted
+            chooser.return_value.selected_application.return_value = applications[1]
             ExplorerWindow._choose_edit_application(window, path)
-        chooser.assert_called_once()
-        window._launch_edit_application.assert_called_once_with(path, "mspaint.exe")
+        chooser.assert_called_once_with(loader, window)
+        loader.assert_not_called()
+        window._launch_edit_application.assert_called_once_with(path, applications[1])
 
     def test_windows_edit_chooser_cancels_without_launching(self):
         window = MagicMock()
@@ -928,10 +933,195 @@ class FileExplorerOpenTests(unittest.TestCase):
                     "_windows_path_executables",
                     return_value=["mspaint.exe"],
                 ), \
-                patch("src.file_explorer.QInputDialog.getItem",
-                      return_value=("mspaint.exe", False)):
+                patch("src.file_explorer.ApplicationChooserDialog") as chooser:
+            chooser.return_value.exec.return_value = QDialog.Rejected
             ExplorerWindow._choose_edit_application(window, r"C:\files\image.png")
         window._launch_edit_application.assert_not_called()
+
+    def _application_chooser(self, applications, installed=()):
+        with patch("src.dialogs.QThreadPool.globalInstance"):
+            dialog = ApplicationChooserDialog(lambda: applications)
+        dialog._applications_loaded(ApplicationDiscovery(list(installed), applications))
+        if not installed:
+            dialog.tabs.setCurrentIndex(1)
+        return dialog
+
+    def test_application_chooser_shows_scrollable_grid_and_accepts_nonfirst_item(self):
+        app = QApplication.instance() or QApplication([])
+        applications = [str(Path("apps").resolve() / f"editor-{i:03}.exe") for i in range(200)]
+        pixmap = QPixmap(48, 48)
+        pixmap.fill(Qt.GlobalColor.blue)
+        native_icon = QIcon(pixmap)
+        with patch("src.dialogs.QFileIconProvider") as provider:
+            provider.return_value.icon.return_value = native_icon
+            dialog = self._application_chooser(applications)
+            provider.return_value.icon.assert_any_call(QFileInfo(applications[1]))
+        try:
+            dialog.show()
+            app.processEvents()
+            view = dialog.path_list
+            self.assertLessEqual(dialog.height(), dialog.screen().availableGeometry().height())
+            visible = [
+                i for i in range(view.count())
+                if view.viewport().rect().intersects(view.visualItemRect(view.item(i)))
+            ]
+            self.assertGreater(len(visible), 1)
+            self.assertLess(len(visible), len(applications))
+            self.assertGreater(view.verticalScrollBar().maximum(), 0)
+            self.assertEqual(view.horizontalScrollBar().maximum(), 0)
+            self.assertEqual(view.item(1).icon().cacheKey(), native_icon.cacheKey())
+            self.assertEqual(view.item(1).toolTip(), applications[1])
+            self.assertEqual(view.item(1).text(), Path(applications[1]).name)
+            view.setCurrentRow(199)
+            view.scrollToItem(view.currentItem())
+            app.processEvents()
+            self.assertTrue(view.viewport().rect().intersects(view.visualItemRect(view.item(199))))
+            self.assertEqual(dialog.selected_application(), applications[199])
+            QTest.mouseClick(dialog.open_button, Qt.MouseButton.LeftButton)
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+        finally:
+            dialog.close()
+
+    def test_application_chooser_activation_cancel_and_missing_icon(self):
+        app = QApplication.instance() or QApplication([])
+        application = str(Path("editor.exe").resolve())
+        with patch("src.dialogs.QFileIconProvider") as provider:
+            provider.return_value.icon.side_effect = [QIcon(), QApplication.style().standardIcon(
+                QStyle.StandardPixmap.SP_FileIcon
+            )]
+            dialog = self._application_chooser([application])
+            self.assertFalse(dialog.path_list.item(0).icon().isNull())
+        try:
+            dialog.show()
+            app.processEvents()
+            QTest.keyClick(dialog.path_list, Qt.Key.Key_Return)
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+        finally:
+            dialog.close()
+        dialog = self._application_chooser([application, str(Path("other.exe").resolve())])
+        try:
+            dialog.show()
+            app.processEvents()
+            view = dialog.path_list
+            position = view.visualItemRect(view.item(1)).center()
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=position)
+            QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton, pos=position)
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            self.assertEqual(dialog.selected_application(), str(Path("other.exe").resolve()))
+        finally:
+            dialog.close()
+        dialog = self._application_chooser([application])
+        dialog.reject()
+        self.assertEqual(dialog.result(), QDialog.Rejected)
+        dialog.close()
+        empty_dialog = self._application_chooser([])
+        self.assertFalse(empty_dialog.open_button.isEnabled())
+        empty_dialog.accept()
+        self.assertEqual(empty_dialog.result(), QDialog.Rejected)
+        empty_dialog.close()
+
+    def test_windows_edit_chooser_opens_even_without_path_applications(self):
+        window = MagicMock()
+        with patch("src.file_explorer.platform.system", return_value="Windows"), \
+                patch.object(ExplorerWindow, "_windows_path_executables", return_value=[]), \
+                patch("src.file_explorer.ApplicationChooserDialog") as chooser:
+            chooser.return_value.exec.return_value = QDialog.Rejected
+            ExplorerWindow._choose_edit_application(window, r"C:\files\image.png")
+        chooser.assert_called_once()
+        window._launch_edit_application.assert_not_called()
+
+    def test_application_chooser_filters_both_tabs_and_never_opens_hidden_selection(self):
+        QApplication.instance() or QApplication([])
+        installed = [
+            WindowsApplication("Photo editor.lnk", "Photo Editor", "photo.exe"),
+            WindowsApplication("Text editor.lnk", "Text Editor", "text.exe"),
+        ]
+        dialog = self._application_chooser(["paint.exe", "text.exe"], installed)
+        try:
+            self.assertEqual(dialog.tabs.currentIndex(), 0)
+            self.assertEqual(dialog.selected_application(), "Photo editor.lnk")
+            dialog.search_edit.setText("TEXT")
+            self.assertTrue(dialog.installed_list.item(0).isHidden())
+            self.assertTrue(dialog.path_list.item(0).isHidden())
+            self.assertEqual(dialog.selected_application(), "Text editor.lnk")
+            dialog.tabs.setCurrentIndex(1)
+            self.assertEqual(dialog.selected_application(), "text.exe")
+            dialog.search_edit.setText("no match")
+            self.assertEqual(dialog.selected_application(), "")
+            self.assertFalse(dialog.open_button.isEnabled())
+            dialog.accept()
+            self.assertEqual(dialog.result(), QDialog.Rejected)
+            dialog.search_edit.clear()
+            self.assertFalse(dialog.path_list.item(0).isHidden())
+            self.assertTrue(dialog.open_button.isEnabled())
+        finally:
+            dialog.close()
+
+    def test_application_chooser_loads_in_worker_and_ignores_completion_after_close(self):
+        app = QApplication.instance() or QApplication([])
+        result = ApplicationDiscovery(
+            [WindowsApplication("editor.exe", "Editor", "editor.exe")], [], ["Access denied"],
+        )
+        with patch("src.dialogs.QThreadPool.globalInstance") as pool, \
+                patch("src.dialogs.discover_windows_applications", return_value=result):
+            dialog = ApplicationChooserDialog(lambda: [])
+            try:
+                pool.return_value.start.assert_called_once_with(dialog.worker)
+                self.assertEqual(dialog.installed_list.count(), 0)
+                self.assertIn("Finding", dialog.discovery_status.text())
+                dialog.worker.run()
+                app.processEvents()
+                self.assertEqual(dialog.installed_list.count(), 1)
+                self.assertIn("could not be read", dialog.discovery_status.text())
+                self.assertFalse(dialog.details_button.isHidden())
+                with patch("src.dialogs.QMessageBox.warning") as warning:
+                    dialog.details_button.click()
+                self.assertIn("Access denied", warning.call_args.args[2])
+            finally:
+                dialog.close()
+            dialog = ApplicationChooserDialog(lambda: [])
+            dialog.reject()
+            dialog.worker.run()
+            app.processEvents()
+            self.assertEqual(dialog.installed_list.count(), 0)
+            dialog.close()
+
+    def test_application_chooser_browse_works_with_empty_results_and_cancel_keeps_dialog(self):
+        QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory, "My Editor.exe")
+            executable.touch()
+            dialog = self._application_chooser([])
+            try:
+                with patch("src.dialogs.QFileDialog.getOpenFileName", return_value=("", "")):
+                    dialog.browse_button.click()
+                self.assertEqual(dialog.result(), QDialog.Rejected)
+                self.assertEqual(dialog.selected_application(), "")
+                with patch("src.dialogs.QFileDialog.getOpenFileName",
+                           return_value=(str(executable), "")):
+                    dialog.browse_button.click()
+                self.assertEqual(dialog.selected_application(), str(executable))
+                self.assertEqual(dialog.result(), QDialog.Accepted)
+            finally:
+                dialog.close()
+
+    def test_windows_edit_shortcut_launch_retains_shortcut_in_history_and_reports_failure(self):
+        window = MagicMock()
+        window._recent_edit_applications.return_value = []
+        window._settings.status.return_value = QSettings.Status.NoError
+        shortcut = r"C:\Start Menu\My Editor.lnk"
+        with patch("src.file_explorer.platform.system", return_value="Windows"), \
+                patch("src.file_explorer.launch_windows_shortcut") as launch:
+            ExplorerWindow._launch_edit_application(window, "C:/files/notes.txt", shortcut)
+        launch.assert_called_once_with(shortcut, r"C:\files\notes.txt")
+        self.assertIn(shortcut, json.loads(window._settings.setValue.call_args.args[1]))
+        window._settings.reset_mock()
+        with patch("src.file_explorer.platform.system", return_value="Windows"), \
+                patch("src.file_explorer.launch_windows_shortcut", side_effect=OSError("Missing target")), \
+                patch("src.file_explorer.QMessageBox.critical") as critical:
+            ExplorerWindow._launch_edit_application(window, "C:/files/notes.txt", shortcut)
+        critical.assert_called_once()
+        window._settings.setValue.assert_not_called()
 
     def test_windows_edit_launches_executable_name_without_full_path(self):
         window = MagicMock()
@@ -945,6 +1135,23 @@ class FileExplorerOpenTests(unittest.TestCase):
                 "mspaint.exe",
             )
         popen.assert_called_once_with(["mspaint.exe", r"C:\files\image.png"])
+
+    def test_windows_edit_launch_converts_qt_paths_to_native_separators(self):
+        window = MagicMock()
+        window._recent_edit_applications.return_value = []
+        window._settings.status.return_value = QSettings.Status.NoError
+        paths = (
+            ("E:/SRC/OpenSource/WinFileForMacOS/macOS.png",
+             r"E:\SRC\OpenSource\WinFileForMacOS\macOS.png"),
+            ("//server/share/My Pictures/image.png",
+             r"\\server\share\My Pictures\image.png"),
+        )
+        with patch("src.file_explorer.platform.system", return_value="Windows"), \
+                patch("src.file_explorer.subprocess.Popen") as popen:
+            for path, native_path in paths:
+                with self.subTest(path=path):
+                    ExplorerWindow._launch_edit_application(window, path, "pbrush.exe")
+                    popen.assert_called_with(["pbrush.exe", native_path])
 
     def test_windows_path_executables_are_deduplicated_and_sorted(self):
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
@@ -968,7 +1175,7 @@ class FileExplorerOpenTests(unittest.TestCase):
                 return_value=False,
             ):
                 executables = ExplorerWindow._windows_path_executables()
-        self.assertEqual(executables, ["notepad.exe", "Paint.EXE"])
+        self.assertEqual(executables, [str(Path(first, "notepad.exe")), str(Path(first, "Paint.EXE"))])
 
     def test_windows_gui_filter_excludes_console_pe_subsystem(self):
         pe_data = bytearray(160)

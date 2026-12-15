@@ -6,7 +6,6 @@ import json
 import shlex
 import shutil
 import stat
-import struct
 import sys
 import threading
 from collections import deque
@@ -92,6 +91,7 @@ from PySide6.QtWidgets import (
 
 from .dialogs import (
     ActionConfirmDialog,
+    ApplicationChooserDialog,
     CustomToolsDialog,
     PackFolderDialog,
     DeleteConfirmDialog,
@@ -111,6 +111,7 @@ from .dialogs import (
     build_trash_confirmation_message,
     selection_preview,
 )
+from .windows_applications import is_windows_gui_executable, launch_windows_shortcut
 from .dragdrop_views import (
     ConfirmingDropTreeView,
     FavoritesListWidget,
@@ -3390,7 +3391,7 @@ class ExplorerWindow(QMainWindow):
         menu.addMenu(edit_menu)
         for application in applications:
             name = Path(application).name
-            if name.lower().endswith((".app", ".exe")):
+            if name.lower().endswith((".app", ".exe", ".lnk")):
                 name = Path(name).stem
             action = edit_menu.addAction(
                 name,
@@ -3406,24 +3407,9 @@ class ExplorerWindow(QMainWindow):
         if system == "Darwin":
             directory, file_filter = "/Applications", "Applications (*.app)"
         elif system == "Windows":
-            executables = ExplorerWindow._windows_path_executables()
-            if not executables:
-                QMessageBox.information(
-                    self,
-                    "Choose an application",
-                    "No executable (.exe) files were found in the directories listed in PATH.",
-                )
-                return
-            application, accepted = QInputDialog.getItem(
-                self,
-                "Choose an application",
-                "Application:",
-                executables,
-                0,
-                False,
-            )
-            if accepted and application:
-                self._launch_edit_application(path, application)
+            dialog = ApplicationChooserDialog(ExplorerWindow._windows_path_executables, self)
+            if dialog.exec() == QDialog.Accepted:
+                self._launch_edit_application(path, dialog.selected_application())
             return
         else:
             directory, file_filter = "/usr/bin", "All files (*)"
@@ -3453,34 +3439,10 @@ class ExplorerWindow(QMainWindow):
                 if (not ExplorerWindow._is_windows_gui_executable(full_path)
                         and not ExplorerWindow._is_windows_app_alias(full_path)):
                     continue
-                executables.setdefault(entry.casefold(), entry)
-        return sorted(executables.values(), key=str.casefold)
+                executables.setdefault(entry.casefold(), os.path.abspath(full_path))
+        return sorted(executables.values(), key=lambda path: Path(path).name.casefold())
 
-    @staticmethod
-    def _is_windows_gui_executable(path: str) -> bool:
-        try:
-            with open(path, "rb") as executable:
-                dos_header = executable.read(64)
-                if len(dos_header) != 64 or dos_header[:2] != b"MZ":
-                    return False
-                pe_offset = struct.unpack_from("<I", dos_header, 60)[0]
-                executable.seek(pe_offset)
-                pe_signature = executable.read(4)
-                if pe_signature != b"PE\x00\x00":
-                    return False
-                coff_header = executable.read(20)
-                if len(coff_header) != 20:
-                    return False
-                optional_header_size = struct.unpack_from("<H", coff_header, 16)[0]
-                if optional_header_size < 68:
-                    return False
-                optional_header = executable.read(optional_header_size)
-                if len(optional_header) < 68:
-                    return False
-                subsystem = struct.unpack_from("<H", optional_header, 68)[0]
-                return subsystem == 2
-        except (OSError, struct.error):
-            return False
+    _is_windows_gui_executable = staticmethod(is_windows_gui_executable)
 
     @staticmethod
     def _is_windows_app_alias(path: str) -> bool:
@@ -3498,13 +3460,17 @@ class ExplorerWindow(QMainWindow):
 
     def _launch_edit_application(self, path: str, application: str) -> None:
         try:
-            if platform.system() == "Darwin":
+            system = platform.system()
+            if system == "Darwin":
                 subprocess.run(
                     ["open", "-a", application, path],
                     check=True, capture_output=True, text=True,
                 )
+            elif system == "Windows" and application.lower().endswith(".lnk"):
+                launch_windows_shortcut(application, path.replace("/", "\\"))
             else:
-                subprocess.Popen([application, path])
+                launch_path = path.replace("/", "\\") if system == "Windows" else path
+                subprocess.Popen([application, launch_path])
         except subprocess.CalledProcessError as error:
             QMessageBox.critical(self, "Edit failed", error.stderr.strip() or str(error))
             return
