@@ -260,6 +260,9 @@ def restore_machine_network(enabled_services: list[str]) -> tuple[bool, str]:
 class NetworkTrafficWidget(QWidget):
     """Compact rolling graph of received and transmitted network bytes."""
 
+    _DOWNLOAD_COLOR = "#2f80ed"
+    _UPLOAD_COLOR = "#2e8b57"
+
     @staticmethod
     def _is_loopback_interface(name: str) -> bool:
         normalized = name.strip().lower()
@@ -317,8 +320,11 @@ class NetworkTrafficWidget(QWidget):
             self._upload_bps = uploaded
             self._samples.append((downloaded, uploaded))
         self.setToolTip(
-            f"Network traffic\nDownload: {self._format_bytes(self._download_bps)} /s"
-            f"\nUpload: {self._format_bytes(self._upload_bps)} /s"
+            "<html>Network traffic<br>"
+            f'<span style="color: {self._DOWNLOAD_COLOR}">Download:</span> '
+            f"{self._format_bytes(self._download_bps)} /s<br>"
+            f'<span style="color: {self._UPLOAD_COLOR}">Upload:</span> '
+            f"{self._format_bytes(self._upload_bps)} /s</html>"
         )
         self.update()
 
@@ -369,13 +375,13 @@ class NetworkTrafficWidget(QWidget):
             download_points.append((x, download_y))
             upload_points.append((x, upload_y))
 
-        painter.setPen(QPen(QColor("#2f80ed"), 1))
+        painter.setPen(QPen(QColor(self._DOWNLOAD_COLOR), 1))
         for index in range(1, len(download_points)):
             x1, y1 = download_points[index - 1]
             x2, y2 = download_points[index]
             painter.drawLine(round(x1), round(y1), round(x2), round(y2))
 
-        painter.setPen(QPen(QColor("#2e8b57"), 1))
+        painter.setPen(QPen(QColor(self._UPLOAD_COLOR), 1))
         for index in range(1, len(upload_points)):
             x1, y1 = upload_points[index - 1]
             x2, y2 = upload_points[index]

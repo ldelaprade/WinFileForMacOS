@@ -10,7 +10,10 @@ from unittest.mock import MagicMock, patch
 from PySide6.QtCore import (
     QDir, QEvent, QEventLoop, QFileInfo, QMimeData, QPoint, QPointF, QSettings, Qt, QTimer, QUrl,
 )
-from PySide6.QtGui import QAction, QContextMenuEvent, QIcon, QMouseEvent, QPixmap, QStandardItem, QStandardItemModel
+from PySide6.QtGui import (
+    QAction, QColor, QContextMenuEvent, QIcon, QMouseEvent, QPixmap, QStandardItem,
+    QStandardItemModel, QTextDocument,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileSystemModel, QListWidget, QListWidgetItem,
@@ -85,6 +88,14 @@ class FileExplorerOpenTests(unittest.TestCase):
             self.assertEqual(widget._upload_bps, 2000)
             self.assertIn("1.2 KB /s", widget.toolTip())
             self.assertIn("2.0 KB /s", widget.toolTip())
+            tooltip = QTextDocument()
+            tooltip.setHtml(widget.toolTip())
+            self.assertIn("Download: 1.2 KB /s", tooltip.toPlainText())
+            self.assertIn("Upload: 2.0 KB /s", tooltip.toPlainText())
+            for label, color in (("Download:", "#2f80ed"), ("Upload:", "#2e8b57")):
+                cursor = tooltip.find(label)
+                self.assertFalse(cursor.isNull())
+                self.assertEqual(cursor.charFormat().foreground().color(), QColor(color))
             widget.close()
             app.processEvents()
 

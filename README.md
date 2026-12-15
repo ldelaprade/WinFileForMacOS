@@ -31,6 +31,8 @@ A classic Windows-inspired file manager for macOS, Windows, and Linux, built wit
 - Drag-and-drop move between folders
 - Drag selected files out to external apps and web upload drop zones
 - Browse SMB / Samba / NFS network shares via a permanent **Network** node in the left panel
+- Live network traffic uses blue for download and green for upload, with matching
+  tooltip label colors.
 - Shortcuts: `F2` rename, `Delete` remove, `F5` refresh, `Alt+Left/Right` back/forward, `Alt+Up` or `Backspace` parent, `Ctrl+A` select all, `Enter` open, `Ctrl+C/X/V` copy-cut-paste, `Alt+D` or `Ctrl+L` focus path
 - Right pane supports multi-selection for bulk move/delete
 - Favorites are persisted across launches (bookmarks are restored on startup)
