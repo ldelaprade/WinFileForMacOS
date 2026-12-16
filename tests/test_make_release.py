@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import venv
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -65,6 +66,27 @@ class WindowsReleaseBuildTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--clean", result.stdout)
+
+    def test_windows_build_embeds_per_monitor_v2_dpi_manifest(self):
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            ["make", "--dry-run", "--no-print-directory", "HOST_OS=Windows",
+             "OS=Windows_NT", "PYTHON=python", "build-windows"],
+            cwd=root, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--manifest "', result.stdout)
+        self.assertIn("resources/msix/windows-executable.manifest", result.stdout)
+        manifest = ET.parse(root / "resources" / "msix" / "windows-executable.manifest")
+        settings = "{http://schemas.microsoft.com/SMI/2016/WindowsSettings}"
+        awareness = manifest.find(f".//{settings}dpiAwareness")
+        self.assertIsNotNone(awareness)
+        self.assertEqual(awareness.text, "PerMonitorV2, PerMonitor")
+        self.assertEqual(manifest.find(f".//{settings}longPathAware").text, "true")
+        self.assertEqual(
+            manifest.find(".//{http://schemas.microsoft.com/SMI/2005/WindowsSettings}dpiAware").text,
+            "true",
+        )
 
     def test_velopack_build_uses_directory_output(self):
         root = Path(__file__).resolve().parents[1]

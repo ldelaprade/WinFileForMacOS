@@ -10,10 +10,17 @@ if not getattr(sys, "frozen", False):
 
 multiprocessing.freeze_support()
 
-if __name__ == "__main__":
-    import velopack
+def initialize_velopack() -> None:
+    from src.release_updates import is_store_package
 
-    velopack.App().run()
+    if not is_store_package():
+        import velopack
+
+        velopack.App().run()
+
+
+if __name__ == "__main__":
+    initialize_velopack()
 
 try:
     from .file_explorer import run

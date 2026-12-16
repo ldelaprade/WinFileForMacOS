@@ -38,7 +38,7 @@ DEV_ID        ?= Developer ID Application: Your Name (TEAMID)
 PROFILE       ?= notarytool-profile
 BUNDLE_ID     ?= com.yourname.explorer
 
-.PHONY: help all build unsigned-dmg build-debug trace-debug release velo-upload velo-publish release-macos-dmg dmg notarize staple build-linux build-deb build-windows build-windows-installer clean clean-all run
+.PHONY: help all build unsigned-dmg build-debug trace-debug release velo-upload velo-publish release-macos-dmg dmg notarize staple build-linux build-deb build-windows build-windows-installer build-msix clean clean-all run
 
 help: ## List available targets and their descriptions
 	@$(PYTHON) "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))tools/make_help.py" $(foreach file,$(MAKEFILE_LIST),"$(file)")
@@ -144,12 +144,21 @@ build-windows: ## Build a Windows onedir application
 	            --name "$(APP_NAME)" \
 	            --noconfirm \
 	            --icon "$(CURDIR)/resources/icons/application/windows/application.ico" \
+	            --manifest "$(CURDIR)/resources/msix/windows-executable.manifest" \
 	            --add-data "$(CURDIR)/resources/icons/application/windows/application.ico$(PYINSTALLER_DATA_SEP)resources/icons/application/windows" \
 	            --specpath build \
 	            $(ENTRY)
 	@echo
 	@echo "Built Windows executable: dist/$(APP_NAME)/$(APP_NAME).exe"
 	@echo "Run: dist/$(APP_NAME)/$(APP_NAME).exe"
+
+ifeq ($(HOST_OS),Windows)
+build-msix: build-windows ## Build an unsigned x64 Microsoft Store MSIX
+	$(PYTHON) tools/build_msix.py
+else
+build-msix: ## Build an unsigned x64 Microsoft Store MSIX
+	@echo "MSIX packaging requires Windows." && exit 1
+endif
 
 release: build ## Build release artifacts for the current platform
 	$(PYTHON) tools/build_release.py --app-name "$(APP_NAME)" --version "$(APP_VERSION)" --vpk "$(VPK)"

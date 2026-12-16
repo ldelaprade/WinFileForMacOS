@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import subprocess
 import sys
@@ -9,8 +10,11 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QFileInfo, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QImageReader, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader, QPainter, QPen, QPixmap
+from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QFileIconProvider
+
+logger = logging.getLogger(__name__)
 
 
 class ThumbnailPreviewProvider:
@@ -51,6 +55,7 @@ class ThumbnailPreviewProvider:
         self.max_cache_size = max_cache_size
         self.quicklook_min_preview_size = max(64, quicklook_min_preview_size)
         self._thumbnail_icon_cache: dict[tuple[str, int, int, int, int], QIcon] = {}
+        self._generic_native_icon_cache: dict[tuple[int, int], QImage] = {}
         self._disk_cache_root: Path | None = Path.home() / ".wfcache" / "thumbnails"
         try:
             self._disk_cache_root.mkdir(parents=True, exist_ok=True)
@@ -114,12 +119,9 @@ class ThumbnailPreviewProvider:
         if os.path.isdir(path):
             return False
         suffix = Path(path).suffix.lower()
-        if suffix in self._PREVIEWABLE_IMAGE_EXTENSIONS:
+        if suffix in self._PREVIEWABLE_IMAGE_EXTENSIONS or suffix in self._PREVIEWABLE_DOCUMENT_EXTENSIONS:
             return True
-        if allow_expensive_previews and (
-            suffix in self._PREVIEWABLE_DOCUMENT_EXTENSIONS
-            or suffix in self._PREVIEWABLE_VIDEO_EXTENSIONS
-        ):
+        if allow_expensive_previews and suffix in self._PREVIEWABLE_VIDEO_EXTENSIONS:
             return True
         return False
 
@@ -137,10 +139,13 @@ class ThumbnailPreviewProvider:
                 preview = self._load_scaled_image_preview(path, icon_size)
                 if not preview.isNull():
                     self._store_cached_image_preview(path, icon_size, preview)
-        elif allow_expensive_previews and (
-            suffix in self._PREVIEWABLE_DOCUMENT_EXTENSIONS
-            or suffix in self._PREVIEWABLE_VIDEO_EXTENSIONS
-        ):
+        elif suffix in self._PREVIEWABLE_DOCUMENT_EXTENSIONS:
+            preview = self._load_cached_image_preview(path, icon_size)
+            if preview.isNull():
+                preview = self._pdf_preview_image(path, icon_size)
+                if not preview.isNull():
+                    self._store_cached_image_preview(path, icon_size, preview)
+        elif allow_expensive_previews and suffix in self._PREVIEWABLE_VIDEO_EXTENSIONS:
             preview = self._quicklook_preview_image(path, icon_size)
 
         if preview.isNull():
@@ -149,7 +154,9 @@ class ThumbnailPreviewProvider:
 
     @staticmethod
     def icon_from_preview_image(preview: QImage, icon_size: QSize) -> QIcon:
-        pixmap = QPixmap.fromImage(preview)
+        content = ThumbnailPreviewProvider._trim_transparent_margins_image(preview)
+        content.setDevicePixelRatio(1.0)
+        pixmap = QPixmap.fromImage(content)
         if pixmap.isNull():
             return QIcon()
 
@@ -214,7 +221,9 @@ class ThumbnailPreviewProvider:
 
     @staticmethod
     def _trim_transparent_margins_image(image: QImage) -> QImage:
-        image = image.convertToFormat(QImage.Format_ARGB32)
+        if image.isNull() or not image.hasAlphaChannel():
+            return image
+        image = image.convertToFormat(QImage.Format_RGBA8888)
         width = image.width()
         height = image.height()
 
@@ -223,18 +232,48 @@ class ThumbnailPreviewProvider:
         max_x = -1
         max_y = -1
 
+        pixels = memoryview(image.constBits())
+        stride = image.bytesPerLine()
         for y in range(height):
-            for x in range(width):
-                if QColor.fromRgba(image.pixel(x, y)).alpha() > 0:
-                    min_x = min(min_x, x)
-                    min_y = min(min_y, y)
-                    max_x = max(max_x, x)
-                    max_y = max(max_y, y)
+            alpha = bytes(pixels[y * stride + 3:y * stride + width * 4:4])
+            if not alpha.strip(b"\0"):
+                continue
+            min_x = min(min_x, len(alpha) - len(alpha.lstrip(b"\0")))
+            max_x = max(max_x, len(alpha.rstrip(b"\0")) - 1)
+            min_y = min(min_y, y)
+            max_y = y
 
         if max_x < min_x or max_y < min_y:
             return image
 
         return image.copy(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+
+    def _pdf_preview_image(self, path: str, icon_size: QSize) -> QImage:
+        document = QPdfDocument()
+        try:
+            error = document.load(path)
+            if error != QPdfDocument.Error.None_:
+                logger.debug("Cannot preview PDF %s: %s", path, error)
+                return QImage()
+            if document.pageCount() < 1:
+                logger.debug("Cannot preview PDF %s: no pages", path)
+                return QImage()
+            page_size = document.pagePointSize(0)
+            if page_size.width() <= 0 or page_size.height() <= 0:
+                logger.debug("Cannot preview PDF %s: invalid page size", path)
+                return QImage()
+            edge = max(icon_size.width(), icon_size.height(), self.quicklook_min_preview_size)
+            scale = min(edge / page_size.width(), edge / page_size.height())
+            target = QSize(
+                max(1, round(page_size.width() * scale)),
+                max(1, round(page_size.height() * scale)),
+            )
+            preview = document.render(0, target)
+            if preview.isNull():
+                logger.debug("Cannot render first PDF page: %s", path)
+            return preview
+        finally:
+            document.close()
 
     def _quicklook_preview_image(self, path: str, icon_size: QSize) -> QImage:
         preview_size = str(
@@ -269,11 +308,24 @@ class ThumbnailPreviewProvider:
             native_icon = self.native_icon_provider.icon(QFileInfo(path))
             native_pixmap = native_icon.pixmap(icon_size)
             if not native_pixmap.isNull():
-                return self.icon_from_preview_image(native_pixmap.toImage(), icon_size)
+                image = native_pixmap.toImage()
+                if self._is_app_bundle(path) or image != self._generic_native_icon(icon_size):
+                    return self.icon_from_preview_image(image, icon_size)
 
         suffix = Path(path).suffix.upper().lstrip(".")
         label = (suffix[:4] if suffix else "FILE")
         return self._draw_generic_file_icon(icon_size, label)
+
+    def _generic_native_icon(self, icon_size: QSize) -> QImage:
+        key = (icon_size.width(), icon_size.height())
+        if key not in self._generic_native_icon_cache:
+            unknown = os.path.join(
+                tempfile.gettempdir(), "retrofile-unknown.unknown_retrofile_file_type"
+            )
+            self._generic_native_icon_cache[key] = self.native_icon_provider.icon(
+                QFileInfo(unknown)
+            ).pixmap(icon_size).toImage()
+        return self._generic_native_icon_cache[key]
 
     @staticmethod
     def _is_on_windows_ftp_mount(path: str) -> bool:
@@ -430,11 +482,11 @@ class ThumbnailPreviewProvider:
 
         w = icon_size.width()
         h = icon_size.height()
-        doc_w = max(64, int(w * 0.66))
-        doc_h = max(82, int(h * 0.78))
+        doc_w = max(1, int(w * 0.72))
+        doc_h = max(1, int(h * 0.86))
         x = (w - doc_w) // 2
         y = (h - doc_h) // 2
-        fold = max(12, int(doc_w * 0.20))
+        fold = max(1, int(doc_w * 0.20))
 
         painter = QPainter(canvas)
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -445,16 +497,23 @@ class ThumbnailPreviewProvider:
 
         painter.fillRect(x + doc_w - fold, y + 1, fold - 1, fold - 1, QColor("#e9e9e9"))
 
-        accent_h = max(22, int(doc_h * 0.18))
+        accent_h = max(1, int(doc_h * 0.18))
         painter.fillRect(x + 1, y + 1, doc_w - 2, accent_h, QColor("#3b78d8"))
 
-        text_rect = QRect(x + 8, y + accent_h + 8, doc_w - 16, doc_h - accent_h - 16)
+        padding = max(1, int(doc_w * 0.06))
+        text_rect = QRect(
+            x + padding, y + accent_h, doc_w - padding * 2, doc_h - accent_h - padding,
+        )
         font = QFont()
         font.setBold(True)
-        font.setPointSize(max(8, int(doc_w * 0.085)))
+        font_size = max(1, int(doc_h * 0.30))
+        font.setPixelSize(font_size)
+        while font_size > 1 and QFontMetrics(font).horizontalAdvance(label) > text_rect.width():
+            font_size -= 1
+            font.setPixelSize(font_size)
         painter.setFont(font)
         painter.setPen(QColor("#1d1d1d"))
-        painter.drawText(text_rect, Qt.AlignCenter | Qt.TextWordWrap, label)
+        painter.drawText(text_rect, Qt.AlignCenter, label)
 
         painter.end()
         return QIcon(canvas)

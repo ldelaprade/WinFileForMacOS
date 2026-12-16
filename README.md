@@ -35,6 +35,8 @@ A classic Windows-inspired file manager for macOS, Windows, and Linux, built wit
   tooltip label colors.
 - Shortcuts: `F2` rename, `Delete` remove, `F5` refresh, `Alt+Left/Right` back/forward, `Alt+Up` or `Backspace` parent, `Ctrl+A` select all, `Enter` open, `Ctrl+C/X/V` copy-cut-paste, `Alt+D` or `Ctrl+L` focus path
 - Right pane supports multi-selection for bulk move/delete
+- Thumbnail view uses consistently sized native icons, labels unrecognized
+  file types by extension, and previews the first page of PDF documents.
 - Favorites are persisted across launches (bookmarks are restored on startup)
 - Add **Recycle Bin** to Favorites to open the OS Trash/Recycle Bin and restore items
 - Favorites context menu can add the current folder, Desktop, Downloads, or Recycle Bin
@@ -333,6 +335,41 @@ before public distribution, for example `VPK_SIGN_PARAMS` on Windows, or
 `VPK_SIGN_ENTITLEMENTS` and `VPK_NOTARY_PROFILE` on macOS. See the
 [Velopack signing guide](https://docs.velopack.io/packaging/signing).
 The legacy DMG signing variables do not configure Velopack signing.
+
+### Microsoft Store MSIX (Windows x64)
+
+The Store build is separate from the Velopack EXE and uses the Partner Center
+identity `LDLSolutions.RetroFile`. Install Python dependencies, PyInstaller,
+and the Windows SDK (including MakeAppx.exe), then run on Windows:
+
+```powershell
+make build-msix
+```
+
+This builds the PyInstaller onedir app and writes an unsigned package to
+`dist\releases\win-x64\RetroFile-<version>-Store.msix`. It refuses to overwrite
+an existing package. Alternatively, package an existing x64 onedir build with
+`python tools\build_msix.py`; use `--app-dir`, `--output`, or `--makeappx` to
+override paths. The executable's architecture is checked and the package version
+comes from `src\version.py` with a fourth `.0` component for the Store.
+
+The package declares `runFullTrust` because RetroFile is a desktop file manager.
+The Windows executable declares per-monitor DPI awareness for high-resolution
+displays. Test moving the app between monitors with different scaling settings.
+For local installation and testing, sign a **separate copy** with a development
+certificate whose subject exactly matches the manifest publisher, and trust its
+public certificate only on a test device. Do not distribute that test-signed
+copy. Run the Windows App Certification Kit and test file operations, shares,
+external applications, shortcuts and network features in a clean Windows VM.
+Remove the test package and test certificate afterward using the test machine's
+normal Windows tools.
+
+Upload the unsigned package in Partner Center; Microsoft signs the
+Store-distributed package. Complete the privacy policy, listing and restricted
+capability explanations as required. The Store build skips Velopack initialization
+and GitHub update notifications; the Store manages its updates. GitHub/Velopack
+builds keep their existing behavior. Each Store update needs an increased app version.
+See Microsoft's [Store readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
 
 Existing Inno Setup installations are not automatically migrated or removed.
 Uninstall the old application manually before installing the Velopack build;

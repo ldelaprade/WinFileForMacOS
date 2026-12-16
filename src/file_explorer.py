@@ -3811,8 +3811,7 @@ class ExplorerWindow(QMainWindow):
                     if entry_path in pending_by_path
                 ]
 
-            # In very large folders, skip expensive non-image preview generation
-            # on initial rendering to keep switching responsive.
+            # In very large folders, skip expensive video previews initially.
             if self._thumbnail_pending_items:
                 QTimer.singleShot(0, lambda: self._process_thumbnail_batch(token))
 
@@ -4034,7 +4033,9 @@ class ExplorerWindow(QMainWindow):
             if attempts >= self._thumbnail_retry_max_attempts:
                 item = self._thumbnail_path_to_item.get(path)
                 if item is not None:
-                    item.setIcon(self.fs_model.iconProvider().icon(QFileIconProvider.File))
+                    item.setIcon(self.thumbnail_provider._thumbnail_fallback_icon(
+                        path, self.thumbnail_view.iconSize(),
+                    ))
                 self._thumbnail_ghost_paths.discard(path)
                 self._thumbnail_preview_attempts.pop(path, None)
                 continue

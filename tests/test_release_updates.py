@@ -76,6 +76,24 @@ class ReleaseNotifierTests(unittest.TestCase):
             self.notifier.start()
         request.assert_not_called()
 
+    def test_store_package_disables_update_checks_but_other_builds_keep_them(self):
+        for store_package in (True, False):
+            with self.subTest(store_package=store_package), \
+                    patch("src.release_updates.is_store_package", return_value=store_package), \
+                    patch.object(self.notifier, "_get") as request:
+                self.notifier.start()
+                self.assertEqual(request.call_count, 0 if store_package else 1)
+
+    def test_store_package_skips_velopack_startup(self):
+        from src.main import initialize_velopack
+
+        for store_package in (True, False):
+            with self.subTest(store_package=store_package), \
+                    patch("src.release_updates.is_store_package", return_value=store_package), \
+                    patch("velopack.App") as app:
+                initialize_velopack()
+                self.assertEqual(app.return_value.run.call_count, 0 if store_package else 1)
+
     def test_disabled_repository_flag_does_not_query_releases(self):
         with patch.object(self.notifier, "_get") as request:
             self.notifier._policy_received({"enabled": False, "tag": "v3.1.0"})

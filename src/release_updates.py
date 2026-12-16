@@ -1,4 +1,5 @@
 import json
+import sys
 from urllib.parse import quote
 
 from packaging.version import InvalidVersion, Version
@@ -12,6 +13,29 @@ from .version import APP_VERSION
 
 REPOSITORY = "ldelaprade/WinFileForMacOS"
 POLICY_URL = f"https://raw.githubusercontent.com/{REPOSITORY}/HEAD/updates.json"
+STORE_PACKAGE_FAMILY = "LDLSolutions.RetroFile_j188q576xhx62"
+
+
+def is_store_package():
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    get_family = ctypes.WinDLL("kernel32", use_last_error=True).GetCurrentPackageFamilyName
+    get_family.argtypes = [ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR]
+    get_family.restype = wintypes.LONG
+    length = wintypes.UINT()
+    result = get_family(ctypes.byref(length), None)
+    if result == 15700:  # APPMODEL_ERROR_NO_PACKAGE
+        return False
+    if result != 122:  # ERROR_INSUFFICIENT_BUFFER
+        raise OSError(result, "Could not determine the current Windows package family.")
+    buffer = ctypes.create_unicode_buffer(length.value)
+    result = get_family(ctypes.byref(length), buffer)
+    if result != 0:
+        raise OSError(result, "Could not determine the current Windows package family.")
+    return buffer.value.casefold() == STORE_PACKAGE_FAMILY.casefold()
 
 
 def release_tag(policy):
@@ -47,7 +71,8 @@ class ReleaseNotifier(QObject):
         self.dialog = None
 
     def start(self):
-        if self.settings.value("updates/check_on_startup", True, type=bool):
+        if (not is_store_package()
+                and self.settings.value("updates/check_on_startup", True, type=bool)):
             self._get(POLICY_URL, self._policy_received)
 
     def _get(self, url, callback):
