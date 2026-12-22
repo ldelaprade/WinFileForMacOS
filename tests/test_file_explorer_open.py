@@ -30,6 +30,54 @@ from src.windows_applications import ApplicationDiscovery, WindowsApplication
 
 
 class FileExplorerOpenTests(unittest.TestCase):
+    def test_file_filter_matches_wildcards_and_multiple_patterns(self):
+        window = MagicMock()
+        window._file_filter = "*"
+        self.assertTrue(ExplorerWindow._matches_file_filter(window, "README"))
+        self.assertTrue(ExplorerWindow._matches_file_filter(window, "folder"))
+
+        for filter_text, matching_name, excluded_name in (
+            ("*.txt", "notes.txt", "photo.png"),
+            ("*.png *.jpg", "photo.jpg", "photo.gif"),
+            ("report-?.txt", "report-1.txt", "report-10.txt"),
+            ("*.*", "README", "not-hidden-by-special-case"),
+        ):
+            with self.subTest(filter_text=filter_text):
+                window._file_filter = filter_text
+                self.assertTrue(ExplorerWindow._matches_file_filter(window, matching_name))
+                if filter_text != "*.*":
+                    self.assertFalse(ExplorerWindow._matches_file_filter(window, excluded_name))
+
+    def test_filter_text_change_refreshes_visible_views(self):
+        window = MagicMock()
+        window._showing_this_pc = False
+        window._view_mode = "thumbnail"
+        window.current_path.return_value = "/current"
+        ExplorerWindow._on_filter_changed(window, " *.txt ")
+        self.assertEqual(window._file_filter, "*.txt")
+        window._apply_file_visibility.assert_called_once_with("/current")
+        window._populate_thumbnail_view.assert_called_once_with("/current")
+        window._update_status.assert_called_once_with()
+
+    def test_address_bar_tracks_navigation_and_this_pc(self):
+        window = MagicMock()
+        window.address_bar = MagicMock()
+        window._showing_this_pc = False
+        window.current_path.return_value = "/current"
+        window._computer_name = "This Computer"
+
+        ExplorerWindow._sync_address_bar(window)
+        window.address_bar.setText.assert_called_once_with("/current")
+
+        window.address_bar.reset_mock()
+        ExplorerWindow._sync_address_bar(window, "/next")
+        window.address_bar.setText.assert_called_once_with("/next")
+
+        window.address_bar.reset_mock()
+        window._showing_this_pc = True
+        ExplorerWindow._sync_address_bar(window)
+        window.address_bar.setText.assert_called_once_with("This Computer")
+
     def test_help_menu_opens_github_project_and_reports_browser_failure(self):
         QApplication.instance() or QApplication([])
         window = MagicMock()

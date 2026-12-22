@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import os
 import json
+import fnmatch
 import shlex
 import shutil
 import stat
@@ -431,6 +432,7 @@ class ExplorerWindow(QMainWindow):
         self._view_mode: str = "list"  # "list" or "thumbnail"
         self._showing_this_pc = False
         self._show_hidden = False
+        self._file_filter = "*"
         self.thumbnail_provider: ThumbnailPreviewProvider | None = None
         self._network_poll_attempts = 0
         self._ssh_mount_poll_attempts = 0
@@ -806,6 +808,17 @@ class ExplorerWindow(QMainWindow):
         self.address_bar.setPlaceholderText("Path")
         self.address_bar.returnPressed.connect(self._on_address_enter)
         toolbar.addWidget(self.address_bar)
+
+        self.filter_edit = QLineEdit(self)
+        self.filter_edit.setText("*")
+        self.filter_edit.setPlaceholderText("Filter (*)")
+        self.filter_edit.setToolTip(
+            "File filter. Supports * and ? wildcards and shell-style patterns such "
+            "as *.txt or *.png; separate patterns with spaces."
+        )
+        self.filter_edit.setMaximumWidth(180)
+        self.filter_edit.textChanged.connect(self._on_filter_changed)
+        toolbar.addWidget(self.filter_edit)
 
         self.go_action = QAction("Go", self)
         self.go_action.setIcon(self._build_toolbar_action_icon("go"))
@@ -1213,7 +1226,7 @@ class ExplorerWindow(QMainWindow):
         self.this_pc_view.setMaximumHeight(16777215)
         self.this_pc_view.setCurrentItem(self.this_pc_item)
         self.view_mode_widget.setEnabled(False)
-        self.address_bar.setText(self._computer_name)
+        self._sync_address_bar()
         if record_history:
             self.navigation_history.record(self._THIS_PC_HISTORY_ENTRY)
         self._update_nav_actions()
@@ -2508,6 +2521,14 @@ class ExplorerWindow(QMainWindow):
             return str(Path.home())
         return self.fs_model.filePath(root_index)
 
+    def _sync_address_bar(self, path: str | None = None) -> None:
+        if path is not None:
+            self.address_bar.setText(path)
+        elif self._showing_this_pc:
+            self.address_bar.setText(self._computer_name)
+        else:
+            self.address_bar.setText(self.current_path())
+
     @staticmethod
     def _is_windows_unc_path(path: str) -> bool:
         return os.name == "nt" and path.startswith("\\\\")
@@ -2614,7 +2635,7 @@ class ExplorerWindow(QMainWindow):
         self._watch_directory(normalized)
         self._apply_file_visibility(normalized)
         self._auto_resize_name_column()
-        self.address_bar.setText(normalized)
+        self._sync_address_bar(normalized)
 
         if self._view_mode == "thumbnail":
             self._populate_thumbnail_view(normalized)
@@ -2693,6 +2714,7 @@ class ExplorerWindow(QMainWindow):
             is_hidden = (
                 enumerated_names is not None and name.casefold() not in enumerated_names
             ) or self._is_hidden_path(self.fs_model.filePath(index), name)
+            is_hidden = is_hidden or not self._matches_file_filter(name)
             self.list_view.setRowHidden(row, root_index, is_hidden)
 
     def _is_hidden_path(self, path: str, name: str | None = None) -> bool:
@@ -2702,6 +2724,42 @@ class ExplorerWindow(QMainWindow):
         if sys.platform == "darwin" and os.path.normpath(os.path.dirname(path)) == "/":
             return entry_name.startswith(".")
         return QFileInfo(path).isHidden()
+
+    def _matches_file_filter(self, name: str) -> bool:
+        raw_filter = getattr(self, "_file_filter", "*")
+        if not isinstance(raw_filter, str):
+            raw_filter = "*"
+        text = raw_filter.strip()
+        if not text:
+            return True
+
+        try:
+            patterns = shlex.split(text.replace(",", " ").replace(";", " "))
+        except ValueError:
+            patterns = text.replace(",", " ").replace(";", " ").split()
+        if not patterns:
+            return True
+
+        for pattern in patterns:
+            if pattern == "*.*":
+                return True
+            if os.name == "nt":
+                if fnmatch.fnmatchcase(name.casefold(), pattern.casefold()):
+                    return True
+            elif fnmatch.fnmatchcase(name, pattern):
+                return True
+        return False
+
+    def _on_filter_changed(self, text: str) -> None:
+        self._file_filter = text.strip() or "*"
+        if self._showing_this_pc:
+            self._update_status()
+            return
+        current = self.current_path()
+        self._apply_file_visibility(current)
+        if self._view_mode == "thumbnail":
+            self._populate_thumbnail_view(current)
+        self._update_status()
 
     def _on_address_enter(self) -> None:
         entered = self.address_bar.text().strip()
@@ -3702,6 +3760,7 @@ class ExplorerWindow(QMainWindow):
         self.drive_report.refresh_drives()
         self._refresh_machine_tree()
         if self._showing_this_pc:
+            self._sync_address_bar()
             self._update_status()
             return
 
@@ -3712,6 +3771,7 @@ class ExplorerWindow(QMainWindow):
         self._apply_file_visibility(current)
         self._auto_resize_name_column()
         self._select_machine_path(current)
+        self._sync_address_bar(current)
         if self._view_mode == "thumbnail":
             self._populate_thumbnail_view(current)
         self._update_status()
@@ -3788,6 +3848,7 @@ class ExplorerWindow(QMainWindow):
                 entry
                 for entry in os.scandir(path)
                 if not self._is_hidden_path(entry.path, entry.name)
+                and self._matches_file_filter(entry.name)
             ]
             self._thumbnail_fast_mode = len(entries) > 120
             preview_paths: list[str] = []
