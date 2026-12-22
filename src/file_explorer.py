@@ -810,7 +810,6 @@ class ExplorerWindow(QMainWindow):
         toolbar.addWidget(self.address_bar)
 
         self.filter_edit = QLineEdit(self)
-        self.filter_edit.setText("*")
         self.filter_edit.setPlaceholderText("Filter (*)")
         self.filter_edit.setToolTip(
             "File filter. Supports * and ? wildcards and shell-style patterns such "
