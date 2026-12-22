@@ -3299,7 +3299,28 @@ class ExplorerWindow(QMainWindow):
                     [path], cwd=os.path.dirname(path) or None, env=launch_environment
                 )
             except OSError as error:
-                if error.errno == errno.ENOEXEC:
+                if sys.platform == "win32" and getattr(error, "winerror", None) == 740:
+                    dialog = QMessageBox(self)
+                    dialog.setWindowTitle("Administrator privileges required")
+                    dialog.setText(
+                        f"Running this program requires administrator privileges:\n{path}\n\n"
+                        "Windows will ask for confirmation or an administrator password."
+                    )
+                    dialog.setIcon(QMessageBox.Icon.Warning)
+                    dialog.setStandardButtons(QMessageBox.StandardButton.Cancel)
+                    run_button = dialog.addButton(
+                        "Run as admin", QMessageBox.ButtonRole.AcceptRole,
+                    )
+                    dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+                    dialog.exec()
+                    if dialog.clickedButton() is run_button:
+                        executable = os.path.abspath(path)
+                        try:
+                            os.startfile(executable, "runas", cwd=os.path.dirname(executable))
+                        except OSError as launch_error:
+                            if getattr(launch_error, "winerror", None) != 1223:
+                                QMessageBox.critical(self, "Open failed", str(launch_error))
+                elif error.errno == errno.ENOEXEC:
                     if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
                         QMessageBox.critical(self, "Open failed", f"Could not open:\n{path}")
                 else:

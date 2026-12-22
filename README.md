@@ -22,6 +22,8 @@ A classic Windows-inspired file manager for macOS, Windows, and Linux, built wit
 - Status bar (item count and selected size)
 - **Help > Github** opens the project repository in your default web browser.
 - Context menu operations (Open, Rename, Delete/Move to Trash, New Folder..., New File..., Refresh)
+- On Windows, opening an executable that requires elevation offers **Run as admin**.
+  Windows handles the confirmation or administrator credentials through its UAC prompt.
 - Global system Trash mode toggle beside Refresh; when enabled, selected items go to the OS Trash/Recycle Bin
 - On macOS, right-click an `.app` bundle in Details or Thumbnails and choose
   **Move Application to Trash...**. This always uses Trash, even when global

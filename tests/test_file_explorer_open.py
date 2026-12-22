@@ -17,7 +17,7 @@ from PySide6.QtGui import (
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileSystemModel, QListWidget, QListWidgetItem,
-    QMenu, QMenuBar, QMessageBox, QStyle, QTreeView,
+    QMenu, QMenuBar, QMessageBox, QStyle, QTreeView, QWidget,
 )
 
 from src.airs_vfs.drive import DriveError
@@ -834,6 +834,92 @@ class FileExplorerOpenTests(unittest.TestCase):
 
             popen.assert_not_called()
             self.assertEqual(open_url.call_args.args[0].toLocalFile(), str(document))
+
+    def test_windows_open_elevation_retry_and_cancellation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "setup with spaces.exe"
+            executable.write_bytes(b"test")
+            executable.chmod(0o755)
+            elevation_error = OSError("requires elevation")
+            elevation_error.winerror = 740
+            uac_cancelled = OSError("cancelled")
+            uac_cancelled.winerror = 1223
+            launch_error = OSError("elevated launch failed")
+
+            for choice, retry_error in (
+                ("run", None), ("cancel", None),
+                ("run", uac_cancelled), ("run", launch_error),
+            ):
+                with self.subTest(choice=choice, retry_error=retry_error), \
+                        patch("src.file_explorer.sys.platform", "win32"), \
+                        patch("src.file_explorer.subprocess.Popen", side_effect=elevation_error), \
+                        patch("src.file_explorer.os.startfile", create=True, side_effect=retry_error) as startfile, \
+                        patch("src.file_explorer.QMessageBox") as message_box:
+                    dialog = message_box.return_value
+                    run_button = dialog.addButton.return_value
+                    dialog.clickedButton.return_value = (
+                        run_button if choice == "run" else object()
+                    )
+
+                    ExplorerWindow._open_file(object(), str(executable))
+
+                    dialog.addButton.assert_called_once_with(
+                        "Run as admin", message_box.ButtonRole.AcceptRole,
+                    )
+                    if choice == "run":
+                        startfile.assert_called_once_with(
+                            str(executable), "runas", cwd=directory,
+                        )
+                    else:
+                        startfile.assert_not_called()
+                    if retry_error is launch_error:
+                        message_box.critical.assert_called_once()
+                    else:
+                        message_box.critical.assert_not_called()
+
+    def test_windows_open_elevation_dialog_has_safe_default(self):
+        app = QApplication.instance() or QApplication([])
+        window = QWidget()
+        observed = {}
+        elevation_error = OSError("requires elevation")
+        elevation_error.winerror = 740
+
+        def cancel_dialog():
+            dialog = app.activeModalWidget()
+            observed["text"] = dialog.text()
+            observed["buttons"] = [button.text() for button in dialog.buttons()]
+            observed["default"] = dialog.defaultButton().text()
+            dialog.button(QMessageBox.StandardButton.Cancel).click()
+
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "setup.exe"
+            executable.write_bytes(b"test")
+            executable.chmod(0o755)
+            with patch("src.file_explorer.sys.platform", "win32"), \
+                    patch("src.file_explorer.subprocess.Popen", side_effect=elevation_error), \
+                    patch("src.file_explorer.os.startfile", create=True) as startfile:
+                QTimer.singleShot(0, cancel_dialog)
+                ExplorerWindow._open_file(window, str(executable))
+            startfile.assert_not_called()
+        self.assertIn("administrator privileges", observed["text"])
+        self.assertIn("administrator password", observed["text"])
+        self.assertIn("Run as admin", observed["buttons"])
+        self.assertEqual(observed["default"], "Cancel")
+        window.close()
+
+    def test_windows_open_other_errors_do_not_request_elevation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "setup.exe"
+            executable.write_bytes(b"test")
+            executable.chmod(0o755)
+            with patch("src.file_explorer.sys.platform", "win32"), \
+                    patch("src.file_explorer.subprocess.Popen", side_effect=OSError("denied")), \
+                    patch("src.file_explorer.os.startfile", create=True) as startfile, \
+                    patch("src.file_explorer.QMessageBox") as message_box:
+                ExplorerWindow._open_file(object(), str(executable))
+            message_box.assert_not_called()
+            message_box.critical.assert_called_once()
+            startfile.assert_not_called()
 
     @unittest.skipIf(os.name == "nt", "POSIX execute permissions are required")
     def test_open_executable_format_error_uses_file_association(self):
